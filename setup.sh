@@ -6,8 +6,8 @@ WS_DIR="${ROOT_DIR}/reBotArm_ros2_DM"
 WEB_DIR="${ROOT_DIR}/reBotArm_simulator-DM"
 VENV_DIR="${WS_DIR}/.venv"
 SDK_DEFAULT_DIR="${WS_DIR}/third_party/reBotArm_control_py"
-SDK_URL="${REBOTARM_SDK_URL:-https://github.com/vectorBH6/reBotArm_control_py.git}"
-SDK_REF="${REBOTARM_SDK_REF:-0fce1f5acd61bd125b99caa111d932fdc2dca60c}"
+SDK_URL="${REBOTARM_SDK_URL:-https://github.com/Seeed-Projects/reBotArm_control_py.git}"
+SDK_REF="${REBOTARM_SDK_REF:-41e499d47d3b4902cdbf0fc646a75a20a1adc119}"
 CHECK_ONLY=0
 ASSUME_YES=0
 

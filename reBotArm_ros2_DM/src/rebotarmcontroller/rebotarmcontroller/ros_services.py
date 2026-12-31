@@ -27,6 +27,9 @@ class ArmServices:
             self.enable,
             callback_group=node.slow_group,
         )
+
+    def register_controls(self) -> None:
+        node = self._node
         node.create_service(
             Trigger,
             self._service("disable"),
@@ -111,7 +114,8 @@ class ArmServices:
 
     def enable(self, _request, response):
         try:
-            self._hardware.enable()
+            with self._hardware.command_lock:
+                self._node.enable_hardware()
             response.success = True
             response.message = "enabled"
         except Exception as exc:
@@ -122,7 +126,8 @@ class ArmServices:
 
     def disable(self, _request, response):
         try:
-            self._hardware.disable()
+            with self._hardware.command_lock:
+                self._hardware.disable()
             response.success = True
             response.message = "disabled"
         except Exception as exc:
@@ -132,24 +137,39 @@ class ArmServices:
         return response
 
     def safe_home(self, _request, response):
+        hardware = self._hardware
         try:
-            self._hardware.stop_gravity_compensation()
-            self._hardware.ensure_pos_vel_control()
-            self._hardware.safe_home(max_vel=self._safe_home_max_vel)
+            with hardware.command_lock:
+                if hardware.state_machine in ("TRAJ_RUNNING", "SAFE_HOMING"):
+                    raise RuntimeError(f"cannot home during {hardware.state_machine}")
+                hardware.stop_gravity_compensation()
+                hardware.set_state_machine("SAFE_HOMING")
+            try:
+                self._node.publish_arm_status()
+                hardware.ensure_pos_vel_control()
+                hardware.safe_home(max_vel=self._safe_home_max_vel)
+                hardware.verify_home()
+            finally:
+                with hardware.command_lock:
+                    hardware.set_state_machine("IDLE")
             response.success = True
             response.message = "safe_home complete"
+            self._node.get_logger().info(response.message)
         except Exception as exc:
             response.success = False
             response.message = str(exc)
+            self._node.get_logger().error(f"safe_home failed: {exc}")
         self._node.publish_arm_status()
         return response
 
     def start_gravity_compensation(self, _request, response):
         try:
-            already_active = self._hardware.gravity_compensation_active()
-            self._hardware.start_gravity_compensation()
+            with self._hardware.command_lock:
+                if self._hardware.state_machine in ("TRAJ_RUNNING", "SAFE_HOMING"):
+                    raise RuntimeError("arm motion in progress")
+                delta = self._hardware.start_gravity_compensation()
             target = self._hardware.gravity_compensation_target()
-            if already_active:
+            if delta is None:
                 self._node.get_logger().info(
                     "gravity compensation already active; keeping current control loop"
                 )
@@ -159,14 +179,16 @@ class ArmServices:
                 return response
             if target is not None:
                 deg = ", ".join(f"{math.degrees(float(v)):+.1f}" for v in target)
+                diff = ", ".join(f"{math.degrees(float(v)):+.3f}" for v in delta)
                 self._node.get_logger().info(
-                    f"gravity compensation started, lock target deg=[{deg}]"
+                    f"gravity compensation started, lock target deg=[{deg}], switch delta deg=[{diff}]"
                 )
             else:
                 self._node.get_logger().info("gravity compensation started")
             response.success = True
             response.message = "gravity compensation started; gripper assist active"
         except Exception as exc:
+            self._node.get_logger().error(f"gravity compensation startup failed: {exc}")
             response.success = False
             response.message = str(exc)
         self._node.publish_arm_status()
@@ -174,17 +196,19 @@ class ArmServices:
 
     def stop_gravity_compensation(self, _request, response):
         try:
-            active = self._hardware.gravity_compensation_active()
-            self._hardware.stop_gravity_compensation()
-            if active:
+            with self._hardware.command_lock:
+                delta = self._hardware.stop_gravity_compensation()
+            if delta is not None:
+                deg = ", ".join(f"{math.degrees(float(v)):+.3f}" for v in delta)
                 self._node.get_logger().info(
-                    "gravity compensation stopped, returned to pos_vel hold"
+                    f"gravity compensation stopped, MIT position hold, switch delta deg=[{deg}]"
                 )
             else:
                 self._node.get_logger().info("gravity compensation was not active")
             response.success = True
-            response.message = "gravity compensation stopped"
+            response.message = "gravity compensation stopped; MIT position hold" if delta is not None else "gravity compensation already stopped"
         except Exception as exc:
+            self._node.get_logger().error(f"gravity compensation stop failed: {exc}")
             response.success = False
             response.message = str(exc)
         self._node.publish_arm_status()
@@ -213,8 +237,8 @@ class ArmServices:
 
     def set_zero(self, request, response):
         try:
-            self._hardware.stop_gravity_compensation()
-            ok = self._hardware.set_zero(request.joint_name)
+            with self._hardware.command_lock:
+                ok = self._hardware.set_zero(request.joint_name)
             response.success = bool(ok)
             response.message = "set_zero complete" if ok else "set_zero failed"
         except Exception as exc:
@@ -225,8 +249,8 @@ class ArmServices:
 
     def set_mode(self, request, response):
         try:
-            self._hardware.stop_gravity_compensation()
-            ok = self._hardware.set_mode(request.mode)
+            with self._hardware.command_lock:
+                ok = self._hardware.set_mode(request.mode)
             response.success = bool(ok)
             response.message = f"mode set to {request.mode}" if ok else "mode switch incomplete"
         except Exception as exc:
@@ -237,10 +261,13 @@ class ArmServices:
 
     def move_to_pose_ik(self, request, response):
         try:
-            self._hardware.stop_gravity_compensation()
-            self._hardware.ensure_pos_vel_control()
-            x, y, z, roll, pitch, yaw = pose_to_xyz_rpy(request.target_pose)
-            ok = self._hardware.endpos_ctrl.move_to_ik(x, y, z, roll, pitch, yaw)
+            with self._hardware.command_lock:
+                if self._hardware.state_machine not in ("IDLE", "LOWLEVEL_STREAMING"):
+                    raise RuntimeError("arm motion or gravity compensation in progress")
+                self._hardware.stop_gravity_compensation()
+                self._hardware.ensure_pos_vel_control()
+                x, y, z, roll, pitch, yaw = pose_to_xyz_rpy(request.target_pose)
+                ok = self._hardware.endpos_ctrl.move_to_ik(x, y, z, roll, pitch, yaw)
             response.success = bool(ok)
             response.message = "IK target accepted" if ok else "IK failed"
             response.q_solution = [

@@ -49,6 +49,16 @@ class _FakeArmGroup:
         del request_feedback
         return self.positions.copy()
 
+    mode = "pos_vel"
+
+    def read_hold_positions(self, *, require_enabled):
+        assert require_enabled
+        return self.positions.copy()
+
+    def read_motion_feedback(self, *, max_age):
+        assert max_age > 0
+        return self.positions.copy(), np.zeros(self.num_joints)
+
     def send_mit(self, **command) -> None:
         self.sent = command
 
@@ -61,6 +71,27 @@ class _FakeArmGroup:
 
 
 class GravityCompensationTests(unittest.TestCase):
+    def test_trajectory_reserves_arm_until_finished(self) -> None:
+        manager = HardwareManager.__new__(HardwareManager)
+        manager.command_lock = threading.RLock()
+        manager.set_state_machine("IDLE")
+        manager.begin_trajectory()
+        self.assertEqual(manager.state_machine, "TRAJ_RUNNING")
+        for state in ("TRAJ_RUNNING", "SAFE_HOMING", "GRAVITY_COMP"):
+            manager.set_state_machine(state)
+            with self.assertRaisesRegex(RuntimeError, state):
+                manager.begin_trajectory()
+
+    def test_home_requires_finite_feedback_for_all_six_joints(self) -> None:
+        manager = HardwareManager.__new__(HardwareManager)
+        group = _FakeArmGroup(np.zeros(6))
+        manager._arm = SimpleNamespace(arm=group)
+        manager.verify_home()
+        for invalid in (np.zeros(5), np.full(6, np.nan), np.array([0] * 5 + [0.04])):
+            group.positions = invalid
+            with self.assertRaisesRegex(RuntimeError, "not confirmed"):
+                manager.verify_home()
+
     def test_gripper_assist_is_zero_at_rest_limits_and_high_speed(self) -> None:
         manager = HardwareManager.__new__(HardwareManager)
         manager._gripper_assist_velocity_threshold = 0.02
@@ -158,7 +189,7 @@ class GravityCompensationTests(unittest.TestCase):
         manager = HardwareManager.__new__(HardwareManager)
         safe_home_calls = []
         manager._endpos_ctrl = SimpleNamespace(
-            safe_home=lambda **kwargs: safe_home_calls.append(kwargs)
+            require_motion=lambda: None, safe_home=lambda **kwargs: safe_home_calls.append(kwargs)
         )
         manager._gripper_mot = object()
         manager._state_machine = "TRAJ_RUNNING"
@@ -226,6 +257,9 @@ class GravityCompensationTests(unittest.TestCase):
         arm = SimpleNamespace(arm=group)
         manager = HardwareManager.__new__(HardwareManager)
         manager._arm = arm
+        manager._feedback_timeout = 0.1
+        manager._gravity_window = None
+        manager._mit_hold = False
         manager._gravity_comp_active = True
         manager._gravity_comp_q_target = np.zeros(6)
         manager._gravity_comp_q_last = measured.copy()
@@ -251,11 +285,13 @@ class GravityCompensationTests(unittest.TestCase):
         arm = SimpleNamespace(arm=group, _rate=500.0)
         manager = HardwareManager.__new__(HardwareManager)
         manager._arm = arm
-        manager._endpos_ctrl = SimpleNamespace(
-            _stop_send=SimpleNamespace(set=lambda: None),
-            _moving=True,
-        )
+        manager._feedback_timeout = .1
+        manager._endpos_ctrl = SimpleNamespace(is_moving=lambda: False, require_motion=lambda: None, _takeover_measurement=lambda q: q)
+        arm.control_loop_active = True
+        arm.temperature_stop_reason = None
         manager._enabled = True
+        manager._gravity_window = None
+        manager._mit_hold = False
         manager._gravity_comp_active = False
         manager._gravity_comp_q_target = None
         manager._gravity_comp_q_last = None
@@ -273,15 +309,14 @@ class GravityCompensationTests(unittest.TestCase):
             ValueError("expected 8, got 6")
         )
         restored_targets = []
-        manager._start_pos_vel_loop = lambda target=None: restored_targets.append(
-            target.copy()
+        manager._start_pos_vel_loop = lambda: restored_targets.append(
+            group.read_hold_positions(require_enabled=True)
         )
 
         with self.assertRaisesRegex(RuntimeError, "restored POS_VEL"):
             manager.start_gravity_compensation()
 
         self.assertFalse(manager.gravity_compensation_active())
-        self.assertEqual(group.mode_pos_vel_calls, 1)
         np.testing.assert_allclose(restored_targets[0], measured)
         self.assertIn("expected 8, got 6", manager.gravity_compensation_fault())
 
@@ -296,11 +331,13 @@ class GravityCompensationTests(unittest.TestCase):
         )
         manager = HardwareManager.__new__(HardwareManager)
         manager._arm = arm
-        manager._endpos_ctrl = SimpleNamespace(
-            _stop_send=SimpleNamespace(set=lambda: None),
-            _moving=True,
-        )
+        manager._feedback_timeout = .1
+        manager._endpos_ctrl = SimpleNamespace(is_moving=lambda: False, require_motion=lambda: None, _takeover_measurement=lambda q: q)
+        arm.control_loop_active = True
+        arm.temperature_stop_reason = None
         manager._enabled = True
+        manager._gravity_window = None
+        manager._mit_hold = False
         manager._gravity_comp_active = False
         manager._gravity_comp_q_target = None
         manager._gravity_comp_q_last = None

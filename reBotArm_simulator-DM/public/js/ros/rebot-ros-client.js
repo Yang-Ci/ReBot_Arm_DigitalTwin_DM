@@ -35,6 +35,7 @@
 
       socket.addEventListener('open', () => {
         if (seq !== this._connectSeq || socket !== this.socket) return;
+        this._advertisedTopics.clear();
         this.connected = true;
         this._emitStatus('open', t('client.connected'));
         this._resubscribe();
@@ -53,7 +54,9 @@
         this._rejectPendingActions(t('client.disconnected'));
         this._emitStatus('closed', t('client.closed'));
         if (!this._manualClose && this.autoReconnect) {
-          window.setTimeout(() => this.connect(), this.reconnectDelay);
+          window.setTimeout(() => {
+            if (seq === this._connectSeq && !this._manualClose && this.autoReconnect) this.connect();
+          }, this.reconnectDelay);
         }
       });
     }
@@ -70,7 +73,7 @@
     }
 
     subscribe(topic, type, callback, options) {
-      const throttleRate = options && options.throttleRate ? options.throttleRate : 80;
+      const throttleRate = options?.throttleRate ?? 80;
       this._subscriptions.set(topic, { topic, type, callback, throttleRate });
       if (this.connected) this._sendSubscribe(topic, type, throttleRate);
     }
@@ -87,7 +90,13 @@
           reject(new Error(t('client.notConnected')));
           return;
         }
-        this._pendingServices.set(id, { resolve, reject });
+        const timer = window.setTimeout(() => {
+          if (this._pendingServices.delete(id)) reject(new Error(t('client.serviceTimeout', { service })));
+        }, 30000);
+        this._pendingServices.set(id, {
+          resolve(value) { window.clearTimeout(timer); resolve(value); },
+          reject(error) { window.clearTimeout(timer); reject(error); }
+        });
         this._send({
           op: 'call_service',
           id,
@@ -173,6 +182,7 @@
         path_tolerance: [],
         goal_time_tolerance: { sec: 0, nanosec: 0 }
       }, {
+        onFirstFeedback: options?.onFirstFeedback,
         timeoutMs: Math.max(30000, (expectedDuration + 10) * 1000)
       });
     }
@@ -215,7 +225,8 @@
             window.clearTimeout(timer);
             reject(error);
           },
-          action: actionName
+          action: actionName,
+          onFirstFeedback: options?.onFirstFeedback
         });
         this._send({
           op: 'send_action_goal',
@@ -375,6 +386,9 @@
       if (data.op === 'action_feedback') {
         const pending = this._pendingActions.get(data.id);
         if (!pending) return;
+        const first = pending.onFirstFeedback;
+        pending.onFirstFeedback = null;
+        if (first) first();
         this.dispatchEvent(new CustomEvent('action-feedback', {
           detail: {
             id: data.id,

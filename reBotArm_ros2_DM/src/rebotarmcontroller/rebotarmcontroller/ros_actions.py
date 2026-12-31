@@ -10,6 +10,7 @@ from trajectory_msgs.msg import JointTrajectoryPoint
 
 from .conversions import pose_to_xyz_rpy
 
+_FOLLOW_TRAJECTORY_MAX_SPEED = 0.60  # rad/s per arm joint
 _FOLLOW_TRAJECTORY_START_TOL = 0.10
 _FOLLOW_TRAJECTORY_SETTLE_TIMEOUT = 2.0
 _FOLLOW_TRAJECTORY_GOAL_TOLERANCE = 0.03
@@ -50,11 +51,11 @@ class ArmActions:
         )
 
     def goal_callback(self, _goal_request):
+        if self._hardware.state_machine == "SAFE_HOMING":
+            return GoalResponse.REJECT
         return GoalResponse.ACCEPT
 
     def cancel_move_to_pose(self, _goal_handle):
-        self._hardware.endpos_ctrl._stop_send.set()
-        self._hardware.endpos_ctrl._moving = False
         return CancelResponse.ACCEPT
 
     def cancel_follow_joint_trajectory(self, _goal_handle):
@@ -68,7 +69,13 @@ class ArmActions:
         result = MoveToPose.Result()
 
         try:
-            self._hardware.set_state_machine("TRAJ_RUNNING")
+            self._hardware.begin_trajectory()
+        except RuntimeError as exc:
+            goal_handle.abort()
+            result.success = False
+            result.message = str(exc)
+            return result
+        try:
             self._node.publish_arm_status()
             self._hardware.ensure_pos_vel_control()
             x, y, z, roll, pitch, yaw = pose_to_xyz_rpy(goal.target_pose)
@@ -104,8 +111,7 @@ class ArmActions:
         feedback = MoveToPose.Feedback()
         while bool(getattr(self._hardware.endpos_ctrl, "_moving", False)):
             if goal_handle.is_cancel_requested:
-                self._hardware.endpos_ctrl._stop_send.set()
-                self._hardware.endpos_ctrl._moving = False
+                self._hardware.hold_current_position()
                 self._hardware.set_state_machine("IDLE")
                 self._node.publish_arm_status()
                 goal_handle.canceled()
@@ -165,6 +171,7 @@ class ArmActions:
                 trajectory.points,
                 current,
             )
+            self._hardware.begin_trajectory()
         except Exception as exc:
             goal_handle.abort()
             result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
@@ -174,14 +181,19 @@ class ArmActions:
             )
             return result
 
-        trajectory_done = False
         feedback = FollowJointTrajectory.Feedback()
         feedback.joint_names = list(trajectory.joint_names)
 
-        self._hardware.set_state_machine("TRAJ_RUNNING")
         self._node.publish_arm_status()
         try:
             self._hardware.ensure_pos_vel_control()
+            # Recheck the start against the pose held after takeover. Never
+            # drive back to a pre-switch sample if the measured pose changed.
+            confirmed = self._current_positions_for(list(trajectory.joint_names))
+            if not np.array_equal(confirmed, current):
+                sample_times, sample_positions = self._validated_trajectory(
+                    list(trajectory.joint_names), trajectory.points, confirmed,
+                )
             # Mode preparation may block on the motor bus. Start the trajectory
             # clock only after it completes, otherwise the first segment can be
             # skipped and the arm jumps toward a later waypoint.
@@ -207,7 +219,13 @@ class ArmActions:
                 feedback.actual = self._actual_point(list(trajectory.joint_names))
                 feedback.error = self._error_point(desired, feedback.actual)
                 goal_handle.publish_feedback(feedback)
-            trajectory_done = True
+            ok, max_error = self._wait_until_goal_reached(
+                list(trajectory.joint_names),
+                sample_positions[-1],
+                _FOLLOW_TRAJECTORY_GOAL_TOLERANCE,
+            )
+            if not ok:
+                self._hardware.hold_current_position()
         except Exception as exc:
             self._hardware.hold_current_position()
             goal_handle.abort()
@@ -218,26 +236,11 @@ class ArmActions:
             )
             return result
         finally:
-            self._hardware.set_state_machine("IDLE")
+            if self._hardware.state_machine == "TRAJ_RUNNING":
+                self._hardware.set_state_machine("IDLE")
             self._node.publish_arm_status()
 
-        if not trajectory_done:
-            goal_handle.abort()
-            result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
-            result.error_string = "trajectory interrupted"
-            self._node.get_logger().warn(
-                f"follow_joint_trajectory aborted: {result.error_string}"
-            )
-            return result
-
-        self._set_endpos_target(list(trajectory.joint_names), sample_positions[-1])
-        ok, max_error = self._wait_until_goal_reached(
-            list(trajectory.joint_names),
-            sample_positions[-1],
-            _FOLLOW_TRAJECTORY_GOAL_TOLERANCE,
-        )
         if not ok:
-            self._hardware.hold_current_position()
             goal_handle.abort()
             result.error_code = FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
             result.error_string = (
@@ -262,7 +265,7 @@ class ArmActions:
             [by_name[name] for name in self._hardware.joint_names],
             dtype=np.float64,
         )
-        self._hardware.endpos_ctrl._q_target[:] = ordered
+        self._hardware.endpos_ctrl.set_ros_target(ordered)
 
     def _current_positions_for(self, joint_names: list[str]) -> np.ndarray:
         if len(joint_names) != len(set(joint_names)):
@@ -284,6 +287,8 @@ class ArmActions:
         points: list[JointTrajectoryPoint],
         current: np.ndarray,
     ) -> tuple[list[float], list[np.ndarray]]:
+        if not np.isfinite(current).all():
+            raise ValueError("non-finite joint feedback")
         sample_times = [0.0]
         sample_positions = [current.copy()]
         last_time = 0.0
@@ -296,10 +301,12 @@ class ArmActions:
             point_time = float(point.time_from_start.sec) + (
                 float(point.time_from_start.nanosec) * 1e-9
             )
-            if point_time < last_time - 1e-9:
+            if not np.isfinite(point_time) or point_time < last_time:
                 raise ValueError("trajectory time_from_start must be nondecreasing")
             positions = np.array(point.positions, dtype=np.float64)
 
+            if not np.isfinite(positions).all():
+                raise ValueError("non-finite joint position")
             if index == 1:
                 start_delta = float(np.max(np.abs(positions - current)))
                 if start_delta > _FOLLOW_TRAJECTORY_START_TOL:
@@ -311,7 +318,11 @@ class ArmActions:
                     last_positions = current.copy()
                     continue
 
-            sample_times.append(point_time)
+            # Extend only the segments that are too fast. Retain all requested
+            # pauses and use the same clock as the web gripper replay.
+            delta = float(np.max(np.abs(positions - last_positions)))
+            duration = max(point_time - last_time, delta / _FOLLOW_TRAJECTORY_MAX_SPEED)
+            sample_times.append(sample_times[-1] + duration)
             sample_positions.append(positions)
             last_time = point_time
             last_positions = positions
@@ -340,8 +351,6 @@ class ArmActions:
         while True:
             if goal_handle.is_cancel_requested:
                 self._hardware.hold_current_position()
-                self._hardware.set_state_machine("IDLE")
-                self._node.publish_arm_status()
                 goal_handle.canceled()
                 result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
                 result.error_string = "canceled"

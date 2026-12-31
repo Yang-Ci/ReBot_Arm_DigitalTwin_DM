@@ -212,6 +212,9 @@ tau = clip(tau, -tau_limit, +tau_limit)
 | 文件 | 职责 |
 | --- | --- |
 | `server.js` | 静态服务、HTTPS、URDF/STL API、LLM HTTP 代理 |
+| `mesh-bundle.js` | 压缩和缓存 URDF 引用的显示网格 |
+| `public/js/tcp-kinematics.js`、`tcp-gizmo.js` | 根据 URDF 计算末端位姿，在基座或工具坐标系下拖动和旋转 TCP |
+| `public/js/ros/dm-motion.js` | 显示滤波、滑块阻尼、示教轨迹时间调整 |
 | `public/js/rebot-sim.js` | Three.js 场景、机械臂、夹爪、预设姿态、轨迹动画、TCP 拖拽和示教 |
 | `public/js/ros/rebot-ros-client.js` | 直接实现 rosbridge JSON 协议、topic、service 和 action 调用 |
 | `public/js/ros/rebot-ros-ui.js` | ROS 面板、诊断、安全开关、相机、视觉抓取和状态镜像 |
@@ -220,55 +223,16 @@ tau = clip(tau, -tau_limit, +tau_limit)
 
 ### 6.3 模型加载
 
-Node.js 从 ROS 2 bringup 包读取：
+Node.js 从相邻的 `reBotArm_ros2_DM/src/rebotarm_bringup/description/` 读取 `urdf/ReBot_Arm_DM.urdf` 和 `meshes/`。网页通过 `/api/urdf` 加载关节树，优先请求 `/api/visuals-v1` 压缩网格包，失败时按文件从 `/api/description/meshes/` 加载 STL。单独分发网页时，需同时保留这份 ROS 2 描述目录或调整 `server.js` 的路径。
 
-```text
-rebotarm_bringup/description/urdf/ReBot_Arm_DM.urdf
-rebotarm_bringup/description/meshes/*.STL
-```
-
-并通过 `/api/urdf`、`/api/description/meshes/...` 提供给浏览器。网页另外加载拆分后的夹爪 STL，在 `end_link` 上补充可视夹爪。
-
-这样做保证网页和 ROS 2 共用同一份机械臂外形资源，但网页中夹爪视觉、工作空间包络和虚拟抓取仍包含前端自定义逻辑。
-
-#### 当前仓库与 standalone 包为什么目录不同
-
-当前仓库采用 **monorepo（网页与 ROS 2 放在同一仓库）** 布局。`server.js` 通过相对路径读取相邻 ROS 2 包中的唯一一份主体模型：
-
-```text
-reBot-DevArm-main/
-├─ reBotArm_ros2_DM/
-│  └─ src/rebotarm_bringup/description/
-│     ├─ urdf/                     主模型 URDF
-│     └─ meshes/                   机械臂与当前夹爪 STL
-└─ reBotArm_simulator-DM/
-   ├─ public/                      网页代码
-   └─ split_meshes/grouped_gripper/ 网页夹爪补充网格
-```
-
-因此，当前仓库的网页目录不需要再保存一套 `meshes/` 和 `urdf/`。这样可以避免同一模型出现两份副本、修改一份却忘记同步另一份。网页目录不能脱离仓库单独复制运行，因为它依赖兄弟目录 `reBotArm_ros2_DM`。
-
-下载目录中曾出现的 standalone 布局，是为了把网页文件夹单独分发：
-
-```text
-reBotArm_simulator-DM/
-├─ urdf/
-├─ meshes/
-├─ split_meshes/grouped_gripper/
-├─ public/
-└─ server.js
-```
-
-standalone 版本必须同时复制匹配版本的 URDF、主体 `meshes/` 和 `grouped_gripper/`，并让 `server.js` 改为读取本目录资源。只复制 URDF、不复制 meshes 会导致模型网格加载失败；混用不同版本则可能造成夹爪缺失、重复或关节结构不一致。
-
-`split_meshes/end_link/` 是将原始末端 STL 拆分时产生的几十个中间零件及清单，用于重新加工模型，不是网页运行依赖。当前运行只使用整理后的四个文件：`gripper_base.stl`、`gripper_hardware.stl`、`left_finger.stl` 和 `right_finger.stl`，所以仓库只保留 `split_meshes/grouped_gripper/`。如果以后需要重新切分或调整夹爪几何，应在独立的资产加工分支或外部归档中保存 `end_link/` 中间产物，不要混入运行目录。
+URDF 包含完整的夹爪。网页把总开口的一半传给 `finger_left`，通过 `mimic` 带动 `finger_right` 和 `pinion_joint`。网页和 MuJoCo 的 TCP 均位于 `end_link` 原点，虚拟抓取使用局部 X 为 −32 mm 的示例抓取中心。旧目标换算见[工具坐标系说明](./README_zh.md#dm-模型和工具坐标系)。
 
 ### 6.4 本地交互功能
 
 即使没有 ROS，网页也可以完成：
 
 - 六关节和夹爪滑块控制；
-- home、ready、pick、place 等姿态预设；
+- 零位、前方工作、左侧抓取等预设及自定义姿态；
 - 平滑动画和取放路径演示；
 - TCP 位置显示、拖拽和目标 ghost；
 - 工作空间包络估计；

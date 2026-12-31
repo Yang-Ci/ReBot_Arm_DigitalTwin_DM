@@ -4,15 +4,10 @@ Web simulator for the ROS2 reBot Arm B601-DM model. In this repository it is
 part of a monorepo and reads the URDF and arm meshes from the sibling ROS2
 workspace; this directory is not a self-contained standalone package.
 
-The UI models the arm as 6 URDF joints plus the configured gripper actuator
-from `gripper.yaml` (`motor_id: 0x07`). The current ROS2 URDF ends at
-`end_link`, so the web simulator adds a lightweight visual gripper at the tool
-end and drives it from 0-100 mm, matching the ROS2 demo values:
-
-```text
-close: 0.00 m
-open:  0.10 m
-```
+The console loads all six arm joints, both fingers and the pinion from the DM
+URDF. J7 represents total jaw opening from 0 to 100 mm. The server builds a
+compressed visual mesh bundle on demand and supports individual STL requests.
+The browser keeps saved poses locally, separately from RS poses.
 
 ## Run
 
@@ -20,22 +15,18 @@ open:  0.10 m
 npm start
 ```
 
-Then open:
+Open [the DM console](http://localhost:3001). Set `REBOTARM_WEB_HOST=127.0.0.1`
+to listen on loopback only. Run `npm test` to verify mesh geometry, display
+filtering, command damping and trajectory timing.
 
-```text
-http://localhost:3001
-```
+With the server running and Python MuJoCo, NumPy and Playwright Chromium installed,
+run `python3 scripts/check_web_model.py` to compare three poses against MuJoCo.
+The test disables WebSocket connections.
 
-## HTTPS and PWA status
+## HTTPS and PWA
 
-> **Note:** The current build does **not** register a Service Worker
-> (`index.html` no longer loads `pwa.js`, and no
-> `navigator.serviceWorker.register` call exists). The files
-> `manifest.webmanifest`, `service-worker.js`, and `pwa.js` are still present in
-> the repository but are orphaned and unused. As a result the panel is **not
-> installable as a full PWA** and has no offline caching. HTTPS mode itself
-> still works and is mainly useful to satisfy the secure-context requirement for
-> `wss://` rosbridge connections.
+The service worker caches the application shell on HTTPS or localhost.
+Model and ROS data need a running server.
 
 Browsers block `ws://` WebSocket connections from HTTPS pages (mixed content).
 If you serve the panel over HTTPS, keep the ROS connection scheme aligned:
@@ -95,7 +86,7 @@ On Ubuntu 24.04 + ROS2 Jazzy, start the ROS side:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-cd ~/reBotArm_ros2_DM
+cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 colcon build --symlink-install
 source install/setup.bash
 ros2 launch rebotarm_bringup fake_bringup.launch.py
@@ -105,7 +96,7 @@ In another Ubuntu terminal, start rosbridge:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/reBotArm_ros2_DM/install/setup.bash
+source ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM/install/setup.bash
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090 address:=0.0.0.0
 ```
 
@@ -118,19 +109,11 @@ The simulator reads the ROS2 model from:
 ../reBotArm_ros2_DM/src/rebotarm_bringup/description/meshes
 ```
 
-The web-only gripper meshes are kept in:
+## Motion and feedback
 
-```text
-./split_meshes/grouped_gripper
-```
+With real feedback mirroring enabled, the solid arm tracks filtered measurements
+and a translucent arm shows slider targets. Teaching records the unfiltered
+feedback. The control switch gates outgoing movement commands. Re-enable it
+after reconnecting. Slider damping applies to arm joints only.
 
-Do not add a second `urdf/` or `meshes/` copy here for normal monorepo use. A
-standalone export must copy both directories from the same ROS2 model version
-and update `server.js` to read those local paths. The historical
-`split_meshes/end_link/` directory contains mesh-processing intermediates; the
-runtime uses only the four grouped gripper STL files.
-
-```powershell
-Set-Location e:\reBot-DevArm-main\reBotArm_simulator-DM
-node server.js
-```
+For Cartesian targets, see the [DM frame migration notes](../README.md#dm-model-and-tool-frames).

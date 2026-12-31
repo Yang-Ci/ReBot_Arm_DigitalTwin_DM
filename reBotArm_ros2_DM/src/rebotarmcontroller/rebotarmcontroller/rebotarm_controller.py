@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
-from .hardware_manager import HardwareManager
+from .hardware_manager import HardwareManager, PoseRejected
 from .motor_passthrough import MotorPassthrough
 from .ros_actions import ArmActions
 from .ros_publishers import JointStatePublisher
@@ -81,7 +81,15 @@ class reBotArmController(Node):
                 self.get_parameter("gripper_assist_breakaway_fraction").value
             ),
         )
-        self.hardware.connect()
+        self._cmd_arbitration = cmd_arbitration
+        self.startup_error = ""
+        try:
+            self.hardware.connect()
+        except PoseRejected as exc:
+            # SDK has closed the serial port. Keep status and an explicit
+            # Enable retry available, without queued motion or automatic retries.
+            self.startup_error = str(exc)
+            self.get_logger().warn(f"{exc}。未使能，确认姿态后可在网页点击「使能」。")
 
         self.joint_state_publisher = JointStatePublisher(
             self,
@@ -95,18 +103,32 @@ class reBotArmController(Node):
             self.arm_namespace,
             safe_home_max_vel,
         )
-        self.arm_actions = ArmActions(self, self.hardware, self.arm_namespace)
-        self.motor_passthrough = MotorPassthrough(
-            self,
-            self.hardware,
-            self.arm_namespace,
-            cmd_arbitration,
-        )
+        if not self.startup_error:
+            self._register_controls()
 
         self.get_logger().info(
             f"reBotArmController started: namespace=/{self.arm_namespace}, "
             f"joints={self.hardware.joint_names}"
         )
+
+    def _register_controls(self) -> None:
+        self.arm_services.register_controls()
+        self.arm_actions = ArmActions(self, self.hardware, self.arm_namespace)
+        self.motor_passthrough = MotorPassthrough(
+            self, self.hardware, self.arm_namespace, self._cmd_arbitration,
+        )
+
+    def enable_hardware(self) -> None:
+        if not self.startup_error:
+            self.hardware.enable()
+            return
+        try:
+            self.hardware.connect()
+        except Exception as exc:
+            self.startup_error = str(exc) or type(exc).__name__
+            raise
+        self.startup_error = ""
+        self._register_controls()
 
     def publish_arm_status(self) -> None:
         self.joint_state_publisher.publish_status()
@@ -122,11 +144,15 @@ def main(args=None) -> None:
     executor.add_node(node)
     try:
         executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
-        node.shutdown()
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            node.shutdown()
+        finally:
+            executor.shutdown()
+            node.destroy_node()
+            rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

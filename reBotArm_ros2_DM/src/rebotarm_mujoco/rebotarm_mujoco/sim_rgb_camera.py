@@ -16,6 +16,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
 from .real2sim_sync import (
+    sync_gripper_mimics,
     JointMapping,
     MujocoReal2Sim,
     ResolvedJointTarget,
@@ -161,7 +162,9 @@ class MujocoSimRgbCamera(Node):
             if self.target_site_id >= 0
             else None
         )
-        self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "grasp_center")
+        if self.tcp_site_id < 0:
+            self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
         self.finger_left_qpos_addr = self._joint_qpos_addr("finger_left")
         self.finger_right_qpos_addr = self._joint_qpos_addr("finger_right")
         self.virtual_grasp_objects = self._build_virtual_grasp_objects(
@@ -504,8 +507,10 @@ class MujocoSimRgbCamera(Node):
                 self.data.mocap_pos[self.target_mocap_id] = _TARGET_HIDDEN_POS
                 self.data.mocap_quat[self.target_mocap_id] = _TARGET_HIDDEN_QUAT
 
+        sync_gripper_mimics(self.model, self.data)
         mujoco.mj_forward(self.model, self.data)
         if self._update_virtual_grasp():
+            sync_gripper_mimics(self.model, self.data)
             mujoco.mj_forward(self.model, self.data)
         renderer.update_scene(self.data, camera=self.camera_name)
         rgb = np.ascontiguousarray(renderer.render())

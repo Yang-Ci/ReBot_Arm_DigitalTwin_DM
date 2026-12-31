@@ -1,10 +1,18 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, Shutdown
 from launch.conditions import IfCondition
 from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+
+def _controller_exited(event, context):
+    if context.is_shutdown:
+        return []
+    if event.returncode:
+        raise RuntimeError(f"DM controller exited with code {event.returncode}")
+    return [Shutdown(reason="DM controller stopped")]
 
 
 def generate_launch_description():
@@ -69,6 +77,7 @@ def generate_launch_description():
             Node(
                 package="rebotarmcontroller",
                 executable="reBotArmController",
+                on_exit=_controller_exited,
                 name="reBotArmController",
                 output="screen",
                 parameters=[

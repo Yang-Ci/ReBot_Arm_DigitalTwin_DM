@@ -2,7 +2,7 @@
 # Ranges allow compatible patch updates while reporting incompatible installs.
 mujoco>=3.10,<4
 pin>=4.1,<5
-motorbridge>=0.5,<0.6
+motorbridge==0.6.1
 numpy>=1.26,<3
 PyYAML>=6,<7
 transforms3d>=0.4.2,<0.5

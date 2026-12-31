@@ -30,6 +30,18 @@ from rebotarmcontroller.ros_actions import ArmActions  # noqa: E402
 
 
 class TrajectoryInterpolationTests(unittest.TestCase):
+    def test_speed_cap_preserves_pause_after_fast_segment(self) -> None:
+        action = ArmActions.__new__(ArmActions)
+        points = [
+            SimpleNamespace(positions=[v], time_from_start=SimpleNamespace(sec=t, nanosec=ns))
+            for v, t, ns in [(0, 0, 0), (0.6, 0, 100000000), (0.6, 1, 100000000)]
+        ]
+        times, _ = action._validated_trajectory(["joint1"], points, np.zeros(1))
+        np.testing.assert_allclose(times, [0, 1, 2])
+        points[1].positions = [np.nan]
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            action._validated_trajectory(["joint1"], points, np.zeros(1))
+
     def test_segment_updates_targets_between_waypoints(self) -> None:
         action = ArmActions.__new__(ArmActions)
         action._hardware = SimpleNamespace(state_machine="TRAJ_RUNNING")

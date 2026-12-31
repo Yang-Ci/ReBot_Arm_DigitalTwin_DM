@@ -134,6 +134,15 @@ else
   _rebotarm_env_log "workspace setup not found; run colcon build first if packages are unavailable"
 fi
 
+# Pair the DM venv Python bindings with their own native library, even when
+# this terminal previously sourced another arm SDK.
+for _dm_site in "${REBOTARM_VENV}"/lib/python*/site-packages; do
+  if [[ -f "${_dm_site}/motorbridge/lib/libmotor_abi.so" ]]; then
+    export MOTORBRIDGE_LIB="${_dm_site}/motorbridge/lib/libmotor_abi.so"
+    break
+  fi
+done
+
 if ! command -v ros2 >/dev/null 2>&1; then
   _rebotarm_env_fail "ros2 command not found after environment setup"
   return 1 2>/dev/null || exit 1

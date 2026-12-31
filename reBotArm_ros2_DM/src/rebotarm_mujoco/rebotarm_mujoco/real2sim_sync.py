@@ -68,11 +68,23 @@ _TARGET_SITE_RGBA = np.array([1.0, 0.55, 0.12, 0.35], dtype=np.float32)
 _TARGET_HIDDEN_POS = np.array([0.0, 0.0, -10.0], dtype=np.float64)
 _TARGET_HIDDEN_QUAT = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
 _DEFAULT_GRASP_OBJECTS = "red_cube,blue_block,yellow_cylinder"
-_GRIPPER_BASE_GAP_FALLBACK_M = 0.014
+_GRIPPER_BASE_GAP_FALLBACK_M = 0.0
 _GRIPPER_GRASP_CLEARANCE_M = 0.004
 _GRIPPER_GRASP_RELEASE_MARGIN_M = 0.006
 _GRIPPER_GRASP_TOLERANCE_M = 0.0015
 _GRIPPER_QPOS_MAX_FALLBACK_M = 0.05
+
+
+def sync_gripper_mimics(model, data):
+    """mj_forward does not integrate equality constraints in kinematic views."""
+    for name in ("opposed_racks", "rack_pinion"):
+        index = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_EQUALITY, name)
+        if index < 0:
+            continue
+        follower = model.jnt_qposadr[model.eq_obj1id[index]]
+        driver = model.jnt_qposadr[model.eq_obj2id[index]]
+        offset, scale = model.eq_data[index, :2]
+        data.qpos[follower] = offset + scale * data.qpos[driver]
 
 
 class MujocoReal2Sim(Node):
@@ -168,7 +180,9 @@ class MujocoReal2Sim(Node):
             mujoco.mjtObj.mjOBJ_SITE,
             "ik_target_site",
         )
-        self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+        self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "grasp_center")
+        if self.tcp_site_id < 0:
+            self.tcp_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
         self.finger_left_qpos_addr = self._joint_qpos_addr("finger_left")
         self.finger_right_qpos_addr = self._joint_qpos_addr("finger_right")
         self.virtual_grasp_objects = self._build_virtual_grasp_objects(
@@ -362,7 +376,11 @@ class MujocoReal2Sim(Node):
             cls._package_root().parent / "rebotarm_bringup" / "description" / "meshes",
         ]
 
-        assets: dict[str, bytes] = {}
+        # from_xml_string has no filesystem base for the CAD contact includes.
+        assets = {
+            inc.attrib["file"]: (path.parent / inc.attrib["file"]).read_bytes()
+            for inc in root.iter("include")
+        }
         for mesh in mesh_elements:
             file_value = mesh.get("file")
             if not file_value:
@@ -700,8 +718,10 @@ class MujocoReal2Sim(Node):
                     self.data.qpos[addr] = target
                 else:
                     self.data.qpos[addr] = current + self.smoothing_alpha * (target - current)
+            sync_gripper_mimics(self.model, self.data)
             mujoco.mj_forward(self.model, self.data)
             if self._update_virtual_grasp_locked(now):
+                sync_gripper_mimics(self.model, self.data)
                 mujoco.mj_forward(self.model, self.data)
 
         self._sync_viewer_only()
@@ -712,6 +732,7 @@ class MujocoReal2Sim(Node):
         now = self.get_clock().now().nanoseconds * 1e-9
         with self._viewer.lock():
             if self._apply_target_pose_locked(now):
+                sync_gripper_mimics(self.model, self.data)
                 mujoco.mj_forward(self.model, self.data)
         self._viewer.sync()
 

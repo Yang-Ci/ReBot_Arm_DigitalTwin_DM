@@ -3,376 +3,646 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#111211">
+  <meta name="theme-color" content="#f5f6f8">
+  <meta name="color-scheme" content="light dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="reBot Arm">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>ReBot Arm B601-DM</title>
-  <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="apple-touch-icon" href="/favicon.png">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/css/rebot-sim.css?v=20260807-i18n1">
+  <link rel="icon" type="image/png" href="./favicon.png">
+  <link rel="apple-touch-icon" href="./favicon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <script src="./js/appearance.js?v=20261231-dm1"></script>
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261231-dm1">
 </head>
 <body>
+  <header class="app-bar top-hud">
+    <div class="brand">
+      <svg class="brand-icon" width="40" height="40" viewBox="52 52 408 408" role="img" aria-label="Seeed Studio">
+        <!-- Both rows have very little red. Use it to hide the white paper while retaining the original RGB. -->
+        <filter id="seeed-transparent" color-interpolation-filters="sRGB">
+          <feColorMatrix values="1 0 0 0 0
+                                 0 1 0 0 0
+                                 0 0 1 0 0
+                                 -1.12 0 0 1.1 0"/>
+        </filter>
+        <image href="./favicon.png" width="512" height="512" filter="url(#seeed-transparent)"/>
+      </svg>
+      <h1>reBot Arm</h1>
+      <span class="model-name">B601-DM</span>
+      <div id="load-status" role="status">
+        <span class="status-dot"></span><span data-i18n="app.loading">加载中</span>
+      </div>
+      <span id="ros-hardware-flag" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="5" y="10" width="14" height="11" rx="2"/>
+          <path class="locked" d="M8 10V7a4 4 0 1 1 8 0v3"/>
+          <path class="unlocked" d="M8 10V7a4 4 0 1 1 8 0"/>
+        </svg>
+        <span class="locked" data-i18n="ros.hardware" data-i18n-title="ros.webLocked" data-i18n-aria="ros.webLocked">真机</span>
+        <span class="unlocked" data-i18n="ros.hardware" data-i18n-title="ros.webAllowed" data-i18n-aria="ros.webAllowed">真机</span>
+      </span>
+    </div>
+    <div class="view-toolbar" role="group" data-i18n-aria="panel.view" aria-label="视图" data-model-control inert>
+      <details id="scene-layers">
+        <summary>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
+          </svg>
+          <span data-i18n="layer.title">图层</span>
+          <svg class="chevron icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="layers-menu scroll-area">
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-joints" checked>
+            <span data-i18n="joint.title">关节控制</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-envelope">
+            <span data-i18n="layer.envelope">可达包络</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-ghost" checked>
+            <span data-i18n="layer.ghost">目标残影</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="toggle-mujoco-scene" checked>
+            <span data-i18n="layer.mujocoScene">MuJoCo 抓取场景</span>
+          </label>
+        </div>
+      </details>
+      <button type="button" id="toggle-guides" aria-pressed="false" data-i18n-title="joint.guidesHint">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="7" r="2.5"/><path d="M7.5 17H10l4-10h2.5"/>
+        </svg>
+        <span data-i18n="joint.guides">引导线</span>
+      </button>
+      <button type="button" id="reset-camera" data-i18n-title="panel.reset" title="重置视角">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M4 10a8.3 8.3 0 1 1 1 7M4 4v6h6"/>
+        </svg>
+        <span data-i18n="panel.reset">重置视角</span>
+      </button>
+    </div>
+    <!-- Keep the direct-control panel available to the implementation, off the navigation surface. -->
+    <div class="panel-actions">
+      <div class="lang-toggle" id="lang-toggle" role="group" aria-label="语言 / Language">
+        <button type="button" data-lang="zh" class="lang-btn active" lang="zh-CN">中</button>
+        <button type="button" data-lang="en" class="lang-btn" lang="en">EN</button>
+      </div>
+      <button class="icon-btn" id="appearance-toggle" type="button"
+              aria-label="切换到深色模式" title="切换到深色模式">
+        <svg class="icon moon" aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M20.8 14.1A9.2 9.2 0 0 1 9.9 3.2a9 9 0 1 0 10.9 10.9Z"/>
+        </svg>
+        <svg class="icon sun" aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="M12 2v2.2M12 19.8V22M2 12h2.2m15.6 0H22M5 5l1.55 1.55m10.9 10.9L19 19M5 19l1.55-1.55m10.9-10.9L19 5"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="ros-help-top" type="button" data-i18n-title="panel.help" data-i18n-aria="panel.help" title="功能帮助">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 1 1 4.2 2.3A3 3 0 0 0 12 14m0 2.8v.1"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="sidebar-collapse" type="button" data-i18n-title="panel.collapse"
+              data-i18n-aria="panel.collapse" title="折叠侧边栏" aria-controls="control-panel" aria-expanded="true">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/><path class="collapse-arrow" d="m8 9 3 3-3 3"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
   <main class="app-shell">
-    <section class="viewport" id="viewport">
-      <div id="scene-host" class="scene-host"></div>
-      <div id="drag-marker" class="drag-marker" title="拖拽 TCP" data-i18n-title="app.dragTcp"></div>
-
-      <header class="hud top-hud">
-        <div>
-          <p class="eyebrow" data-i18n="app.eyebrow">欢迎来到reBot Arm B601-DM的世界</p>
-          <h1 data-i18n="app.title">ROS2 ReBot Arm B601-DM机械臂仿真器</h1>
+    <div class="work-area">
+      <section class="viewport" id="viewport">
+        <div id="scene-host" class="scene-host"></div>
+        <div id="drag-marker" class="drag-marker">
+          <svg id="tcp-gizmo" aria-hidden="true" width="1" height="1"></svg>
+          <span class="tcp-origin" data-i18n-title="app.dragTcp" title="拖动中心自由移动"></span>
         </div>
-        <div class="status-pill" id="load-status">
-          <span class="status-dot"></span>
-          <span data-i18n="app.loading">加载中</span>
-        </div>
-      </header>
+        <div id="joint-controls" class="joint-callouts" data-model-control inert
+             role="group" data-i18n-aria="joint.title" aria-label="关节控制"></div>
 
-      <div class="hud pose-hud">
-        <div>
-          <span data-i18n="app.tcp">TCP</span>
-          <strong id="tcp-position" data-i18n="app.tcpDefault">X -- / Y -- / Z --</strong>
+        <div class="drag-hud" id="drag-hud">
+          <span id="drag-action"></span>
+          <strong id="drag-status">未启用</strong>
         </div>
-        <div>
-          <span data-i18n="app.reach">可达参考</span>
-          <strong id="reach-state" data-i18n="app.reachDefault">--</strong>
-        </div>
-      </div>
 
-      <div class="hud drag-hud" id="drag-hud">
-        <span data-i18n="app.dragTarget">拖拽目标</span>
-        <strong id="drag-status" data-i18n="app.dragDisabled">未启用</strong>
-      </div>
-
-      <div class="hud legend-hud">
-        <span><i class="axis x"></i><span data-i18n="app.axisX">ROS +X 前方</span></span>
-        <span><i class="axis y"></i><span data-i18n="app.axisY">ROS +Y 左侧</span></span>
-        <span><i class="axis z"></i><span data-i18n="app.axisZ">ROS +Z 向上</span></span>
-      </div>
-    </section>
-
-    <aside class="control-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow" data-i18n="panel.eyebrow">控制台</p>
-          <h2 data-i18n="panel.title">仿真控制台</h2>
-        </div>
-        <div class="panel-actions">
-          <div class="lang-toggle" id="lang-toggle" role="group" aria-label="语言 / Language">
-            <button type="button" data-lang="zh" class="lang-btn active">中</button>
-            <button type="button" data-lang="en" class="lang-btn">EN</button>
+        <div class="motion-toolbar" data-model-control inert>
+          <div id="tcp-frame" role="group" data-i18n-aria="sim.frame" aria-label="坐标系" hidden>
+            <button type="button" data-tcp-frame="base" aria-pressed="true"
+                    data-i18n="sim.baseFrame" data-i18n-title="sim.baseHint">基座</button>
+            <button type="button" data-tcp-frame="tool" aria-pressed="false"
+                    data-i18n="sim.toolFrame" data-i18n-title="sim.toolHint">工具</button>
           </div>
-          <button class="icon-btn" id="ros-help-top" title="功能帮助" data-i18n-title="panel.help">?</button>
-          <button class="icon-btn" id="sidebar-collapse" title="折叠侧边栏" data-i18n-title="panel.collapse">◀</button>
-          <button class="icon-btn" id="reset-camera" title="重置视角" data-i18n-title="panel.reset">↺</button>
+          <button type="button" id="stop-path" data-i18n-title="adv.stop" hidden>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>
+            <span data-i18n="adv.stopShort">停止</span>
+          </button>
         </div>
-      </div>
 
-      <div class="section ros-section">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow" data-i18n="ros.eyebrow">ROS2 桥接</p>
-            <h3 data-i18n="ros.title">真实机械臂连接</h3>
-          </div>
-         <span class="mini-pill" id="ros-status" data-i18n="st.offline">离线</span>
-       </div>
-        <label class="field-row">
-          <span data-i18n="ros.ws">WebSocket</span>
-          <input id="ros-url" type="text" placeholder="ws://localhost:9090" spellcheck="false">
-        </label>
-        <div class="button-grid">
-          <button type="button" id="ros-connect" data-i18n="ros.connect">连接 ROS</button>
-          <button type="button" id="ros-disconnect" data-i18n="ros.disconnect">断开</button>
+        <div class="loading-mask" id="loading-mask" role="status">
+          <div class="loader"></div>
+          <p id="loading-text" data-i18n="load.text">正在加载 B601-DM 模型…</p>
         </div>
-        <label class="switch-row">
-          <input type="checkbox" id="ros-safe-disconnect">
-          <span data-i18n="ros.safeDisconnect">断开时自动安全回零并失能</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" id="ros-mirror" checked>
-          <span data-i18n="ros.mirror">镜像真实关节状态到网页</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" id="ros-control-enable">
-          <span data-i18n="ros.controlEnable">允许网页向真实机械臂发控制</span>
-        </label>
-        <div class="button-grid">
-          <button type="button" id="ros-enable" data-i18n="ros.enable">使能</button>
-          <button type="button" id="ros-disable" data-i18n="ros.disable">失能</button>
-          <button type="button" id="ros-safe-home" data-i18n="ros.safeHome">安全回零</button>
-          <button type="button" id="ros-open-gripper" data-i18n="ros.openGripper">夹爪打开</button>
-          <button type="button" id="ros-close-gripper" data-i18n="ros.closeGripper">夹爪闭合</button>
+      </section>
+
+      <div class="control-deck">
+        <div class="pose-hud">
+          <div class="tcp-readout">
+            <span>TCP</span>
+            <strong id="tcp-position">
+              <span><b class="axis-x" data-i18n-title="app.axisX">X</b> <span id="tcp-x">—</span></span>
+              <span><b class="axis-y" data-i18n-title="app.axisY">Y</b> <span id="tcp-y">—</span></span>
+              <span><b class="axis-z" data-i18n-title="app.axisZ">Z</b> <span id="tcp-z">—</span></span>
+            </strong>
+            <span>mm</span>
+          </div>
+          <div class="tcp-attitude" data-i18n-title="sim.rpyTitle">
+            <span>RPY</span>
+            <span><b class="axis-x">R</b> <span id="tcp-roll">—</span></span>
+            <span><b class="axis-y">P</b> <span id="tcp-pitch">—</span></span>
+            <span><b class="axis-z">Y</b> <span id="tcp-yaw">—</span></span>
+          </div>
+          <div class="reach-readout">
+            <span data-i18n="app.reach">可达参考</span>
+            <strong id="reach-state">—</strong>
+          </div>
+        </div>
+        <div id="preset-buttons" role="group" data-i18n-aria="preset.title" aria-label="姿态预设"
+             data-model-control inert></div>
+        <button type="button" id="custom-poses" data-model-control inert
+                aria-haspopup="dialog" aria-controls="pose-library" data-i18n-title="poses.library">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/>
+          </svg>
+          <span data-i18n="poses.custom">自定义</span>
+        </button>
+        <button type="button" id="toggle-drag" data-model-control inert aria-pressed="false">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M12 2v20M2 12h20M9 5l3-3 3 3m-6 14 3 3 3-3M5 9l-3 3 3 3m14-6 3 3-3 3"/>
+          </svg>
+          <span data-i18n="sim.tcpDrag">TCP 拖拽</span>
+        </button>
+      </div>
+    </div>
+
+    <aside id="camera-window" aria-labelledby="camera-grip" hidden>
+      <div class="camera-toolbar">
+        <div id="camera-grip" tabindex="0" data-i18n-title="camera.drag" title="拖动预览，双击停靠">
+          <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
+            <circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/>
+            <circle cx="3" cy="8" r="1.4"/><circle cx="9" cy="8" r="1.4"/>
+            <circle cx="3" cy="13" r="1.4"/><circle cx="9" cy="13" r="1.4"/>
+          </svg>
+          <span data-i18n="camera.preview">相机预览</span>
+        </div>
+        <button type="button" id="camera-home" data-i18n="camera.home">停靠</button>
+        <button type="button" id="camera-popout" aria-haspopup="dialog" data-i18n="camera.expand">放大预览</button>
+        <button type="button" id="camera-hide" data-i18n-title="camera.hide" data-i18n-aria="camera.hide" title="隐藏相机窗口">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div id="camera-dock">
+      </div>
+    </aside>
+
+    <aside class="control-panel" id="control-panel" data-i18n-aria="panel.title" aria-label="控制台" inert>
+      <div class="control-mode-panel is-active" id="ros-mode-panel">
+        <div class="panel-tabs" role="tablist" data-i18n-aria="panel.title" aria-label="控制台">
+          <button type="button" role="tab" id="tab-control" aria-controls="pane-control" aria-selected="true">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 7h9m5 0h4M3 17h4m5 0h9"/><circle cx="14.5" cy="7" r="2.5"/><circle cx="9.5" cy="17" r="2.5"/>
+            </svg>
+            <span data-i18n="panel.control">控制</span>
+          </button>
+          <button type="button" role="tab" id="tab-teach" aria-controls="pane-teach" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/>
+              <path d="M8.5 5H17a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h8.5"/>
+            </svg>
+            <span data-i18n="panel.teach">示教</span>
+          </button>
+          <button type="button" role="tab" id="tab-vision" aria-controls="pane-vision" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3"/>
+              <circle cx="12" cy="12" r="4.5"/>
+            </svg>
+            <span data-i18n="panel.vision">视觉</span>
+          </button>
+          <button type="button" role="tab" id="tab-tools" aria-controls="pane-tools" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            </svg>
+            <span data-i18n="panel.tools">工具</span>
+          </button>
+        </div>
+
+        <div id="pane-control" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-control">
+          <div class="section ros-section">
+            <div class="section-head">
+              <h3 data-i18n="ros.title">ROS 连接</h3>
+              <span class="mini-pill" id="ros-status" role="status">离线</span>
+            </div>
+            <div class="connection-settings">
+              <label class="ros-address" data-i18n-title="ros.ws">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.1M7 16.5h.1"/></svg>
+                <input id="ros-url" type="text" inputmode="url" placeholder="ws://localhost:9090" spellcheck="false"
+                       autocapitalize="none" autocomplete="off" aria-label="WebSocket" data-i18n-aria="ros.ws" aria-describedby="ros-url-error">
+              </label>
+              <button type="button" id="ros-connect" class="primary-btn" data-i18n="ros.connectShort" data-i18n-aria="ros.connect">连接</button>
+              <button type="button" id="ros-disconnect" hidden disabled data-i18n="ros.disconnect">断开</button>
+              <small id="ros-url-error" role="alert" hidden></small>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="ros-safe-disconnect">
+              <span data-i18n="ros.safeDisconnect">断开时自动安全回零并失能</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" checked="checked" id="ros-mirror">
+              <span data-i18n="ros.mirror">镜像真实关节状态到网页</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="ros-control-enable" autocomplete="off">
+              <span data-i18n="ros.controlEnable">允许网页向机械臂发控制</span>
+            </label>
+          </div>
+          <div class="section">
+            <h3 data-i18n="panel.arm">机械臂控制</h3>
+            <div class="button-grid triple">
+              <button type="button" id="ros-enable">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v9m-6-5a8.5 8.5 0 1 0 12 0"/></svg>
+                <span data-i18n="ros.enable">使能</span>
+              </button>
+              <button type="button" id="ros-disable">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>
+                <span data-i18n="ros.disable">失能</span>
+              </button>
+              <button type="button" id="ros-safe-home">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 9-8 9 8M5 9v11h5v-6h4v6h5V9"/></svg>
+                <span data-i18n="ros.safeHome">安全回零</span>
+              </button>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="ros-open-gripper">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6v12m20-12v12M5 12h14M9 8l-4 4 4 4m6-8 4 4-4 4"/></svg>
+                <span data-i18n="ros.openGripper">夹爪打开</span>
+              </button>
+              <button type="button" id="ros-close-gripper">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6v12m20-12v12M2 12h7m6 0h7M6 9l3 3-3 3m12-6-3 3 3 3"/></svg>
+                <span data-i18n="ros.closeGripper">夹爪闭合</span>
+              </button>
+            </div>
+            <div class="button-grid triple">
           <button type="button" id="ros-release-gripper" data-i18n="ros.releaseGripper">释放夹爪</button>
           <button type="button" id="ros-assist-gripper" data-i18n="ros.assistGripper">低阻助力</button>
-          <button type="button" id="ros-hold-gripper" data-i18n="ros.holdGripper">保持夹爪当前位置</button>
-        </div>
-        <div class="ros-feedback">
-          <span data-i18n="ros.gravity">重力补偿</span>
-          <strong id="ros-gravity-status" data-i18n="ros.gravityNotQueried">未查询</strong>
-        </div>
-        <div class="ros-feedback">
-          <span data-i18n="ros.gripperMode">夹爪模式</span>
-          <strong id="ros-gripper-mode" data-i18n="ros.gripperModeWaiting">等待反馈</strong>
-        </div>
-        <div class="button-grid">
-          <button type="button" id="ros-gravity-start" data-i18n="ros.gravityStart">启动重补</button>
-          <button type="button" id="ros-gravity-stop" data-i18n="ros.gravityStop">停止重补</button>
-          <button type="button" id="ros-gravity-status-query" data-i18n="ros.gravityQuery">查询状态</button>
-        </div>
-        <div class="ros-feedback">
-          <span data-i18n="ros.feedbackError">反馈差值</span>
-          <strong id="ros-feedback-error" data-i18n="ros.feedbackWaiting">等待 MuJoCo 物理关节反馈</strong>
-        </div>
-        <p class="ros-message" id="ros-message" data-i18n="ros.message">先在 Ubuntu 虚拟机启动 rosbridge，再输入地址连接。</p>
-      </div>
-
-      <div class="section log-section">
-        <h3 data-i18n="log.title">ROS 实时日志</h3>
-        <div class="button-grid">
-          <button type="button" id="ros-clear-log" data-i18n="log.clear">清空日志</button>
-        </div>
-        <div class="ros-log" id="ros-log"></div>
-      </div>
-
-      <div class="section llm-section">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow" data-i18n="llm.eyebrow">AI 助手</p>
-            <h3 data-i18n="llm.title">LLM 文本控制</h3>
+          <button type="button" id="ros-hold-gripper" data-i18n="ros.holdGripper">保持夹爪</button>
+            </div>
           </div>
-          <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未启动</span>
+          <div class="section safety-section" id="ros-safety-section">
+            <h3 data-i18n="safety.title">安全限制</h3>
+            <label class="field-row">
+              <span data-i18n="safety.vlim">关节速度上限 rad/s</span>
+              <input id="ros-vlim" type="number" min="0.05" max="1.50" step="0.05" value="1.20">
+            </label>
+            <label class="field-row">
+              <span data-i18n="safety.sliderDamping">滑块阻尼 ms</span>
+              <input id="ros-slider-damping" type="number" min="0" max="300" step="10" value="30">
+            </label>
+            <label class="field-row">
+              <span data-i18n="safety.trajDuration">单段轨迹时长 s</span>
+              <input id="ros-trajectory-duration" type="number" min="1" max="30" step="0.5" value="2">
+            </label>
+          </div>
+          <details class="section fold">
+            <summary data-i18n="ros.feedback">重力补偿与反馈</summary>
+            <div class="ros-feedback">
+              <span data-i18n="ros.gravity">重力补偿</span>
+              <strong id="ros-gravity-status" data-i18n="ros.gravityNotQueried">未查询</strong>
+            </div>
+            <div class="ros-feedback">
+              <span data-i18n="ros.gripperMode">夹爪模式</span>
+              <strong id="ros-gripper-mode" data-i18n="ros.gripperModeWaiting">等待反馈</strong>
+            </div>
+            <div class="button-grid triple">
+              <button type="button" id="ros-gravity-start" data-i18n="ros.gravityStart">启动重补</button>
+              <button type="button" id="ros-gravity-stop" data-i18n="ros.gravityStop">停止重补</button>
+              <button type="button" id="ros-gravity-status-query" data-i18n="ros.gravityQuery">查询状态</button>
+            </div>
+            <div class="ros-feedback">
+              <span data-i18n="ros.feedbackError">反馈差值</span>
+              <strong id="ros-feedback-error" data-i18n="ros.feedbackWaiting">等待 /joint_states</strong>
+            </div>
+          </details>
+          <details class="section fold action-section">
+            <summary data-i18n="action.title">Pose 运动</summary>
+            <div class="pose-grid">
+              <label><span data-i18n="action.x">X m</span><input id="ros-pose-x" type="number" step="0.005" value="0.30"></label>
+              <label><span data-i18n="action.y">Y m</span><input id="ros-pose-y" type="number" step="0.005" value="0.00"></label>
+              <label><span data-i18n="action.z">Z m</span><input id="ros-pose-z" type="number" step="0.005" value="0.30"></label>
+              <label><span data-i18n="action.duration">时长 s</span><input id="ros-pose-duration" type="number" min="0.4" max="8" step="0.2" value="2.0"></label>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="ros-check-ik" data-i18n="action.ik">IK 运动</button>
+            </div>
+          </details>
+          <details class="section fold">
+            <summary data-i18n="adv.title">高级控制</summary>
+            <button class="secondary-btn" id="play-path" data-i18n="adv.play">循环播放取放路径</button>
+            <button class="secondary-btn" id="plan-trajectory" data-i18n="adv.plan" aria-describedby="plan-status" disabled>从零点执行当前姿态</button>
+            <p id="plan-status" class="ros-message" role="status" hidden></p>
+          </details>
         </div>
-        <div class="llm-chat-container" id="llm-chat-container">
-          <div class="llm-chat-messages" id="llm-chat-messages"></div>
-          <div class="llm-chat-input-row">
-            <input id="llm-input" type="text" placeholder="输入指令，如：打开夹爪、移动到..." data-i18n-ph="llm.placeholder" spellcheck="false" disabled>
-            <button type="button" id="llm-send" data-i18n="llm.send" disabled>发送</button>
+
+        <div id="pane-teach" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-teach" hidden>
+          <div class="section teach-section">
+            <div class="section-head">
+              <h3 data-i18n="teach.title">机械臂示教</h3>
+              <span class="mini-pill" id="teach-status" data-i18n="teach.status">未录制</span>
+            </div>
+            <label class="field-row" id="teach-hardware-mode-row">
+              <span data-i18n="teach.hardwareMode">真机示教记录方式</span>
+              <select id="teach-hardware-mode">
+                <option value="path" data-i18n="teach.modePath">完整路径（按原时间回放）</option>
+                <option value="endpoint" data-i18n="teach.modeEndpoint">仅最终位置（3 秒到位）</option>
+              </select>
+            </label>
+            <label class="field-row" id="teach-home-gripper-row">
+              <span data-i18n="teach.homeGripper">结束示教回零后的夹爪</span>
+              <select id="teach-home-gripper-mode">
+                <option value="hold" data-i18n="teach.homeGripperHold">保持当前状态</option>
+                <option value="close" data-i18n="teach.homeGripperClose">机械臂回零后闭合</option>
+              </select>
+            </label>
+            <div class="button-grid teach-buttons">
+              <button type="button" id="teach-record" data-i18n="teach.record">网页TCP示教</button>
+              <button type="button" id="teach-hardware-record" data-i18n="teach.hardwareRecord">重力补偿示教</button>
+              <button type="button" id="teach-replay">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 5.8a1 1 0 0 1 1.5-.9l11 6.2a1 1 0 0 1 0 1.8l-11 6.2a1 1 0 0 1-1.5-.9z" fill="currentColor" stroke="none"/></svg>
+                <span data-i18n="teach.replay">回放</span>
+              </button>
+            </div>
+            <div class="teach-files">
+              <button type="button" id="teach-export">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <span data-i18n="teach.export">导出 JSON</span>
+              </button>
+              <button type="button" id="teach-import">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <span data-i18n="teach.import">导入 JSON</span>
+              </button>
+              <button type="button" id="teach-clear">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 13q.1 2 2 2h6q1.9 0 2-2l1-13m-8 4v7m4-7v7"/></svg>
+                <span data-i18n="teach.clear">清空</span>
+              </button>
+            </div>
+            <input type="file" id="teach-import-file" accept=".json,application/json" hidden>
+            <textarea id="teach-export-text" data-i18n-aria="teach.preview" class="teach-export scroll-area" readonly placeholder=" " aria-label="示教 JSON 预览"></textarea>
           </div>
         </div>
-        <div class="button-grid">
-          <button type="button" id="llm-start" class="primary-btn" data-i18n="llm.start">启动 AI 助手</button>
-          <button type="button" id="llm-stop" data-i18n="llm.stop" disabled>停止</button>
-        </div>
-        <p class="llm-message" id="llm-message" data-i18n="llm.message">点击启动按钮，系统将自动连接 MCP 并启用 AI 控制。</p>
-     </div>
 
-      <div class="section camera-section">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow" data-i18n="camera.eyebrow">RGB Camera</p>
-            <h3 data-i18n="camera.title">桌面俯视相机</h3>
+        <div id="pane-vision" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-vision" hidden>
+          <div class="section camera-section">
+            <div class="section-head">
+              <h3 id="ros-camera-title" data-i18n="camera.title">桌面俯视相机</h3>
+              <button id="camera-expand" type="button" aria-haspopup="dialog">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+                <span data-i18n="camera.expand">放大预览</span>
+              </button>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="camera-window-visible" aria-controls="camera-window">
+              <span data-i18n="camera.showWindow">显示相机窗口</span>
+            </label>
+            <div id="camera-inline">
+              <div id="camera-grid">
+                <section class="camera-feed">
+                  <div class="camera-bar">
+                    <span id="ros-camera-name" data-i18n="camera.eyebrow">RGB Camera</span>
+                    <span class="mini-pill" id="ros-camera-status" role="status" data-i18n="st.cameraOffline">离线</span>
+                  </div>
+                  <canvas id="ros-camera-canvas" class="camera-preview" aria-labelledby="ros-camera-name" width="320" height="240"></canvas>
+                  <div class="ros-feedback camera-topic-row">
+                    <span data-i18n="camera.topic">话题</span>
+                    <strong id="ros-camera-topic">/rebotarm/mujoco/overhead_rgb/image_raw</strong>
+                  </div>
+                </section>
+              </div>
+            </div>
           </div>
-          <span class="mini-pill" id="ros-camera-status" data-i18n="st.cameraOffline">离线</span>
+          <div class="section vision-section">
+            <div class="section-head">
+              <h3 data-i18n="camera.vision">颜色识别</h3>
+              <span class="mini-pill" id="ros-vision-status" data-i18n="camera.visionWait">等待检测</span>
+            </div>
+            <label class="field-row">
+              <span data-i18n="camera.targetColor">目标颜色</span>
+              <select id="ros-vision-color">
+                <option value="auto" data-i18n="camera.colorAuto">自动目标</option>
+                <option value="red" data-i18n="camera.colorRed">红色</option>
+                <option value="yellow" data-i18n="camera.colorYellow">黄色</option>
+                <option value="blue" data-i18n="camera.colorBlue">蓝色</option>
+              </select>
+            </label>
+            <div class="pose-grid compact-pose-grid">
+              <label><span data-i18n="camera.approachZ">上方 Z（m）</span><input id="ros-vision-approach-z" type="number" min="0.08" max="0.40" step="0.005" value="0.32"></label>
+              <label><span data-i18n="camera.graspZ">下探 Z（m）</span><input id="ros-vision-grasp-z" type="number" min="0.06" max="0.25" step="0.005" value="0.145"></label>
+            </div>
+            <div class="ros-feedback">
+              <span data-i18n="camera.targetPose">目标 Pose</span>
+              <strong id="ros-vision-target">--</strong>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="ros-vision-fill-pose" data-i18n="camera.fillPose">填入 Pose</button>
+              <button type="button" id="ros-vision-move-above" data-i18n="camera.moveAbove">移动到目标上方</button>
+              <button type="button" id="ros-vision-pick-demo" data-i18n="camera.pick">抓取入仓</button>
+              <button type="button" id="ros-vision-place-demo" data-i18n="camera.place">放置物体</button>
+            </div>
+          </div>
         </div>
-        <canvas id="ros-camera-canvas" class="camera-preview" width="320" height="240"></canvas>
-        <div class="ros-feedback camera-topic-row">
-          <span data-i18n="camera.topic">话题</span>
-          <strong id="ros-camera-topic">/rebotarm/mujoco/overhead_rgb/image_raw</strong>
+
+        <div id="pane-tools" class="panel-pane scroll-area" role="tabpanel" aria-labelledby="tab-tools" hidden>
+          <div class="section log-section">
+            <div class="section-head">
+              <h3 data-i18n="log.title">ROS 实时日志</h3>
+              <button type="button" id="ros-clear-log">
+                <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 13q.1 2 2 2h6q1.9 0 2-2l1-13m-8 4v7m4-7v7"/></svg>
+                <span data-i18n="log.clear">清空日志</span>
+              </button>
+            </div>
+            <div class="log-view">
+              <div class="ros-log scroll-area" id="ros-log"></div>
+              <span class="log-empty" data-i18n="log.empty">暂无日志</span>
+            </div>
+          </div>
+          <div class="section llm-section">
+            <div class="section-head">
+              <h3 data-i18n="llm.title">LLM 文本控制</h3>
+              <span class="mini-pill" id="llm-status" data-i18n="llm.notStarted">未连接</span>
+            </div>
+            <div class="button-grid">
+              <button type="button" id="llm-start" data-i18n="llm.start" class="primary-btn">连接 AI 助手</button>
+              <button type="button" id="llm-stop" data-i18n="llm.stop" disabled>结束对话</button>
+            </div>
+            <div class="llm-chat-container" id="llm-chat-container">
+              <div class="llm-chat-messages scroll-area" id="llm-chat-messages"></div>
+              <div class="llm-chat-input-row">
+                <input id="llm-input" data-i18n-ph="llm.placeholder" data-i18n-aria="llm.title" type="text" placeholder="输入指令，如：打开夹爪、移动到..." spellcheck="false" disabled>
+                <button type="button" id="llm-send" data-i18n="llm.send" disabled>发送</button>
+              </div>
+            </div>
+            <p class="llm-message" id="llm-message" data-i18n="llm.message" role="status">首次使用请先按下方说明启动 text-agent，再点击连接。</p>
+          </div>
+          <div class="section metrics">
+            <h3 data-i18n="metrics.title">机械臂信息</h3>
+            <dl>
+              <div><dt data-i18n="metrics.model">模型</dt><dd data-i18n="metrics.modelVal">ReBot Arm B601-DM</dd></div>
+              <div><dt data-i18n="metrics.dof">自由度</dt><dd data-i18n="metrics.dofVal">6 DOF + 夹爪</dd></div>
+              <div><dt data-i18n="metrics.frame">坐标</dt><dd data-i18n="metrics.frameVal">X 前 / Y 左 / Z 上</dd></div>
+            </dl>
+            <div class="install-status" id="pwa-install-status">正在检测安装状态</div>
+          </div>
         </div>
-        <div class="ros-feedback">
-          <span data-i18n="camera.vision">颜色识别</span>
-          <strong id="ros-vision-status" data-i18n="camera.visionWait">等待检测</strong>
-        </div>
-        <div class="ros-feedback">
-          <span data-i18n="camera.targetPose">目标 Pose</span>
-          <strong id="ros-vision-target">--</strong>
-        </div>
-        <label class="field-row">
-          <span data-i18n="camera.targetColor">目标颜色</span>
-          <select id="ros-vision-color">
-            <option value="auto" data-i18n="camera.colorAuto">自动目标</option>
-            <option value="red" data-i18n="camera.colorRed">红色</option>
-            <option value="yellow" data-i18n="camera.colorYellow">黄色</option>
-            <option value="blue" data-i18n="camera.colorBlue">蓝色</option>
-          </select>
-        </label>
-        <div class="pose-grid compact-pose-grid">
-          <label><span data-i18n="camera.approachZ">上方 Z m</span><input id="ros-vision-approach-z" type="number" min="0.08" max="0.40" step="0.005" value="0.32"></label>
-          <label><span data-i18n="camera.graspZ">下探 Z m</span><input id="ros-vision-grasp-z" type="number" min="0.06" max="0.25" step="0.005" value="0.145"></label>
-        </div>
-        <div class="button-grid">
-          <button type="button" id="ros-vision-fill-pose" data-i18n="camera.fillPose">填入 Pose</button>
-          <button type="button" id="ros-vision-move-above" data-i18n="camera.moveAbove">移动到目标上方</button>
-          <button type="button" id="ros-vision-pick-demo" data-i18n="camera.pick">视觉抓取</button>
-          <button type="button" id="ros-vision-place-demo" data-i18n="camera.place">放下物体</button>
+        <div class="panel-status">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+          <p id="ros-message" class="scroll-area" role="status">ROS 未连接</p>
         </div>
       </div>
+    </aside>
+  </main>
 
-      <div class="section safety-section">
-        <h3 data-i18n="safety.title">安全限制</h3>
-        <label class="field-row">
-          <span data-i18n="safety.vlim">关节速度上限 rad/s</span>
-          <input id="ros-vlim" type="number" min="0.05" max="3" step="0.05" value="1.2">
-        </label>
-        <label class="field-row">
-          <span data-i18n="safety.trajDuration">单段轨迹时长 s</span>
-          <input id="ros-trajectory-duration" type="number" min="1" max="30" step="0.5" value="2">
-        </label>
+  <dialog id="camera-dialog" class="scroll-area" aria-labelledby="camera-dialog-title">
+    <div class="section-head">
+      <h2 id="camera-dialog-title" data-i18n="camera.preview">相机预览</h2>
+      <form method="dialog">
+        <button type="submit" data-i18n="camera.close">返回控制台</button>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="pose-library" class="scroll-area" aria-labelledby="pose-title">
+    <div class="section-head">
+      <h2 id="pose-title" data-i18n="poses.library">自定义姿态</h2>
+      <button id="pose-close" type="button" class="icon-btn" data-i18n-aria="poses.close" data-i18n-title="poses.close">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div id="pose-browser" hidden>
+      <ul id="saved-poses" class="scroll-area"></ul>
+      <button type="button" id="pose-add" class="primary-btn">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>
+        <span data-i18n="poses.add">新建姿态</span>
+      </button>
+    </div>
+    <form id="pose-editor" novalidate hidden>
+      <label for="pose-name" data-i18n="poses.name">姿态名称</label>
+      <input type="text" id="pose-name" maxlength="24" autocomplete="off" required>
+      <div class="section-head">
+        <span data-i18n="poses.joints">关节角度与夹爪开口</span>
+        <button type="button" id="pose-capture" data-i18n="poses.capture">读取当前姿态</button>
       </div>
-
-      <div class="section action-section">
-        <h3 data-i18n="action.title">Pose 运动</h3>
-        <div class="pose-grid">
-          <label><span data-i18n="action.x">X m</span><input id="ros-pose-x" type="number" step="0.005" value="0.30"></label>
-          <label><span data-i18n="action.y">Y m</span><input id="ros-pose-y" type="number" step="0.005" value="0.00"></label>
-          <label><span data-i18n="action.z">Z m</span><input id="ros-pose-z" type="number" step="0.005" value="0.30"></label>
-          <label><span data-i18n="action.duration">时长 s</span><input id="ros-pose-duration" type="number" min="0.4" max="8" step="0.2" value="2.0"></label>
-        </div>
-        <div class="button-grid">
-          <button type="button" id="ros-check-ik" data-i18n="action.ik">IK 运动</button>
-        </div>
+      <div id="pose-values"></div>
+      <div class="pose-actions">
+        <button type="button" id="pose-delete" data-i18n="poses.delete" hidden>删除</button>
+        <button type="button" id="pose-cancel" data-i18n="poses.cancel">取消</button>
+        <button type="submit" id="pose-save" class="primary-btn" data-i18n="poses.save">保存</button>
       </div>
+    </form>
+    <div id="pose-confirm" hidden>
+      <p id="pose-confirm-text"></p>
+      <div class="pose-actions">
+        <button type="button" id="pose-keep" data-i18n="poses.cancel">取消</button>
+        <button type="button" id="pose-remove" data-i18n="poses.delete">删除</button>
+      </div>
+    </div>
+    <p id="pose-message" role="status" aria-live="polite"></p>
+  </dialog>
 
-      <dialog id="ros-help-dialog" style="border-radius:12px;border:1px solid #444;padding:28px;max-width:620px;max-height:85vh;overflow-y:auto;color:#e0e0e0;background:#1e1e2e;">
-        <h3 style="margin-top:0;color:#7ec8e0;" data-i18n="help.title">reBot Arm B601-DM 网页控制台 — 功能说明</h3>
+      <dialog id="ros-help-dialog" class="scroll-area" aria-labelledby="help-title">
+        <h3 id="help-title" data-i18n="help.title">reBot Arm B601-DM 网页控制台 — 功能说明</h3>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s1.title">一、连接与模式</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s1.title">一、连接与模式</h4>
+        <div>
           <p data-i18n-html="help.s1.connect"><b>连接 ROS</b>：输入 rosbridge 的 WebSocket 地址（如 <code>ws://localhost:9090</code>），点击连接。连接后自动订阅关节状态、夹爪状态和机械臂状态。</p>
           <p data-i18n-html="help.s1.disconnect"><b>断开</b>：断开与 rosbridge 的连接，停止所有订阅和发布。</p>
           <p data-i18n-html="help.s1.control"><b>控制锁</b>：勾选后允许网页向 ROS 发送控制命令。未勾选时拖滑块只动 3D 模型，不发 ROS 命令。连接到真机控制器时命令会驱动真实硬件，请谨慎操作。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s2.title">二、机械臂控制</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s2.title">二、机械臂控制</h4>
+        <div>
           <p data-i18n-html="help.s2.enable"><b>使能</b>：给所有电机通电，机械臂进入可接受命令状态。每次重启控制器后需重新使能。预期：日志显示「enabled」，状态栏显示「已使能」。</p>
           <p data-i18n-html="help.s2.disable"><b>失能</b>：所有电机断电，手臂自由下垂。紧急情况或长时间不用时使用。失能后不接受运动命令。</p>
           <p data-i18n-html="help.s2.home"><b>安全回零</b>：平滑插值回到所有关节零位（0°），速度受限。建议在异常或任务结束后使用。预期：6 个关节缓慢回到 0°，3D 模型同步跟随。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s3.title">三、夹爪控制</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s3.title">三、夹爪控制</h4>
+        <div>
           <p data-i18n-html="help.s3.open"><b>夹爪打开</b>：夹爪运动到最大开口（100mm）。预期：夹爪张开，3D 模型夹爪同步。</p>
           <p data-i18n-html="help.s3.close"><b>夹爪闭合</b>：夹爪运动到完全闭合（0mm），施加默认 0.3Nm 夹持力。预期：夹爪闭合并保持夹持力。</p>
           <p data-i18n-html="help.s3.slider"><b>夹爪滑块</b>：拖动可设置任意开口（0~100mm），实时控制夹爪宽度。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s4.title">四、重力补偿</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s4.title">四、重力补偿</h4>
+        <div>
           <p data-i18n-html="help.s4.start"><b>启动重补</b>：切换到 MIT 模式，使用 Pinocchio 计算重力力矩并叠加低增益位置保持。启动后手臂可悬停不掉，松手后保持当前姿态。预期：日志显示「gravity compensation started」，状态栏显示「运行中」。</p>
-          <p data-i18n-html="help.s4.stop"><b>停止重补</b>：切回 POS_VEL 位置模式，启动 hold 循环保持当前姿态。预期：日志显示「gravity compensation stopped」，状态栏显示「未运行」。</p>
+          <p data-i18n-html="help.s4.stop"><b>停止重补</b>：退出柔顺拖动，六轴在 MIT 模式下保持当前位置，电机仍使能。再次启动无需切换六轴模式。滑块、轨迹或回零指令会自动切回 POS_VEL。</p>
           <p data-i18n-html="help.s4.query"><b>查询状态</b>：查询重力补偿是否运行中，以及锁定目标角度（启动时记录的关节角度）。用于在不改变状态的情况下确认当前运行状态。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s5.title">五、Pose 运动</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s5.title">五、Pose 运动</h4>
+        <div>
           <p data-i18n-html="help.s5.xyz"><b>X / Y / Z</b>：输入末端目标位置（米），默认 X=0.30, Y=0.00, Z=0.30。</p>
           <p data-i18n-html="help.s5.duration"><b>时长</b>：IK 平滑轨迹的执行时间（0.4~8 秒），默认 2.0 秒；时间越长，运动越慢。</p>
           <p data-i18n-html="help.s5.ik"><b>IK 运动</b>：先解算逆运动学，再按照上面的时长执行平滑轨迹。需勾选控制锁 + 使能。预期：机械臂在指定时间内运动到目标位置，日志显示执行结果。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s6.title">六、关节滑块</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
-          <p data-i18n-html="help.s6.body">拖动 joint1~joint6 滑块控制单个关节角度（弧度）。勾选控制锁后控制真机，未勾选只动 3D 模型。滑块有节流（约 50ms），避免总线过载。建议从末端关节（joint5/joint6）开始小幅度测试。</p>
+        <h4 data-i18n="help.s6.title">六、关节滑块</h4>
+        <div>
+          <p data-i18n-html="help.s6.body">勾选控制锁并确认已使能后，拖动关节滑块可控制真机。重补运行时请先点「停止重补」，等到显示「未运行」再拖动。若提示自碰撞，请停止向该方向拖动。</p>
         </div>
 
-        <h4 style="color:#d7fff4;margin-bottom:4px;" data-i18n="help.s7.title">七、诊断与日志</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;">
+        <h4 data-i18n="help.s7.title">七、诊断与日志</h4>
+        <div>
           <p data-i18n-html="help.s7.diag"><b>检测 ROS</b>：扫描当前 ROS 环境的 topic 和 service，检查关键接口是否可用。</p>
           <p data-i18n-html="help.s7.log"><b>ROS 实时日志</b>：显示所有 ROS 操作的请求和响应，包括成功/失败/警告。排查问题时先看这里。</p>
           <p data-i18n-html="help.s7.preset"><b>姿态预设</b>：预设之间按关节角差自动计算时长，以限速平滑轨迹切换，夹爪同步渐变。</p>
         </div>
 
-        <h4 style="color:#ffe0b0;margin-bottom:4px;" data-i18n="help.warn.title">⚠ 安全须知</h4>
-        <div style="line-height:1.7;font-size:13px;margin-bottom:12px;color:#ffe0b0;">
+        <h4 data-i18n="help.warn.title">⚠ 安全须知</h4>
+        <div>
           <p data-i18n-html="help.warn.1">1. 首次使用真机时，先用 Fake Driver 验证关节方向和限位。</p>
           <p data-i18n-html="help.warn.2">2. 连接真机控制器时命令会驱动真实硬件，请谨慎操作。</p>
           <p data-i18n-html="help.warn.3">3. 关节滑块建议从末端关节小幅度开始，确认方向正确后再大范围运动。</p>
-          <p data-i18n-html="help.warn.4">4. 任何异常立即点「失能」或取消控制锁。</p>
-          <p data-i18n-html="help.warn.5">5. 重力补偿启动后手臂会主动保持姿态，先测重补再测滑块更安全。</p>
+          <p data-i18n-html="help.warn.4">4. 关闭控制锁只会阻止网页发送新指令，不能用作急停。</p>
+          <p data-i18n-html="help.warn.5">5. 用手引导机械臂前，点击「启动重补」并确认状态显示「运行中」。</p>
         </div>
 
-        <div style="text-align:right;margin-top:16px;">
-          <button type="button" id="ros-help-close" style="padding:8px 28px;border-radius:6px;border:1px solid #555;background:#333;color:#e0e0e0;cursor:pointer;font-size:14px;" data-i18n="help.close">关闭</button>
+        <div>
+          <button type="button" id="ros-help-close" data-i18n="help.close">关闭</button>
         </div>
       </dialog>
-
-      <div class="section">
-        <h3 data-i18n="preset.title">姿态预设</h3>
-        <div class="button-grid" id="preset-buttons"></div>
-      </div>
-
-      <div class="section">
-        <h3 data-i18n="joint.title">关节角度</h3>
-        <div id="joint-controls" class="joint-list"></div>
-      </div>
-
-      <div class="section">
-        <h3 data-i18n="layer.title">空间图层</h3>
-        <label class="switch-row">
-          <input type="checkbox" id="toggle-envelope" checked>
-          <span data-i18n="layer.envelope">显示估算可达包络</span>
-        </label>
-        <label class="switch-row">
-          <input type="checkbox" id="toggle-ghost" checked>
-          <span data-i18n="layer.ghost">显示目标残影</span>
-        </label>
-      </div>
-
-      <div class="section">
-        <h3 data-i18n="adv.title">高级控制</h3>
-        <button class="primary-btn" id="play-path" data-i18n="adv.play">循环播放取放路径</button>
-        <button class="secondary-btn" id="plan-trajectory" data-i18n="adv.plan">从零点执行当前姿态</button>
-        <button class="secondary-btn" id="toggle-drag" data-i18n="adv.drag">启用 TCP 拖拽</button>
-        <button class="secondary-btn" id="stop-path" data-i18n="adv.stop">停止播放/退出拖拽</button>
-      </div>
-
-      <div class="section teach-section">
-        <h3 data-i18n="teach.title">TCP 示教</h3>
-        <label class="field-row" id="teach-hardware-mode-row">
-          <span data-i18n="teach.hardwareMode">DM 真机示教记录方式</span>
-          <select id="teach-hardware-mode">
-            <option value="path" data-i18n="teach.modePath">完整路径（按原时间回放）</option>
-            <option value="endpoint" data-i18n="teach.modeEndpoint">仅最终位置（3 秒到位）</option>
-          </select>
-        </label>
-        <label class="field-row" id="teach-home-gripper-row">
-          <span data-i18n="teach.homeGripper">结束示教回零后的夹爪</span>
-          <select id="teach-home-gripper-mode">
-            <option value="hold" data-i18n="teach.homeGripperHold">保持当前状态</option>
-            <option value="close" data-i18n="teach.homeGripperClose">机械臂回零后闭合</option>
-          </select>
-        </label>
-        <div class="button-grid teach-buttons">
-          <button type="button" id="teach-record" data-i18n="teach.record">开始录制</button>
-          <button type="button" id="teach-hardware-record" class="primary-btn" data-i18n="teach.hardwareRecord">推动 DM 真机示教</button>
-          <button type="button" id="teach-replay" data-i18n="teach.replay">回放</button>
-          <button type="button" id="teach-export" data-i18n="teach.export">导出 ROS waypoint</button>
-          <button type="button" id="teach-import" data-i18n="teach.import">导入 JSON</button>
-          <button type="button" id="teach-clear" data-i18n="teach.clear">清空</button>
-        </div>
-        <input type="file" id="teach-import-file" accept=".json,application/json" hidden>
-        <p class="teach-status" id="teach-status" data-i18n="teach.status">未录制</p>
-        <textarea id="teach-export-text" class="teach-export" placeholder="导入 / 导出的示教 JSON" data-i18n-ph="teach.placeholder"></textarea>
-      </div>
-
-      <div class="section metrics">
-        <h3 data-i18n="metrics.title">机械臂信息</h3>
-        <dl>
-          <div><dt data-i18n="metrics.model">模型</dt><dd data-i18n="metrics.modelVal">Rebot_ARM-B601-DM</dd></div>
-          <div><dt data-i18n="metrics.dof">自由度</dt><dd data-i18n="metrics.dofVal">6 DOF + 夹爪</dd></div>
-          <div><dt data-i18n="metrics.payload">建议负载</dt><dd data-i18n="metrics.payloadVal">1.5 kg</dd></div>
-          <div><dt data-i18n="metrics.frame">坐标</dt><dd data-i18n="metrics.frameVal">X 前 / Y 左 / Z 上</dd></div>
-        </dl>
-      </div>
-    </aside>
-  </main>
-
-  <div class="loading-mask" id="loading-mask">
-    <div class="loader"></div>
-    <p id="loading-text" data-i18n="load.text">正在加载 Rebot_ARM-B601-DM 机械臂模型...</p>
-  </div>
-
-  <script src="/lib/three-r128.min.js"></script>
-  <script src="/lib/STLLoader-umd.js"></script>
-  <script src="/lib/URDFLoader.js"></script>
-  <script src="/js/i18n.js?v=20260921-dm-preset-smooth1"></script>
-  <script src="/js/ros/rebot-ros-client.js?v=20260920-manualgripper3"></script>
-  <script src="/js/rebot-sim.js?v=20260921-dm-preset-smooth1"></script>
-  <script src="/js/ros/rebot-ros-ui.js?v=20260921-dm-preset-smooth1"></script>
-  <script src="/js/rebot-llm.js?v=20260807-i18n1"></script>
+  <script src="./js/pwa.js?v=20261231-dm1"></script>
+  <script src="./js/i18n.js?v=20261231-dm2"></script>
+  <script src="./js/ros/rebot-ros-client.js?v=20261231-dm2"></script>
+  <script src="./js/camera-window.js?v=20261231-dm1"></script>
+  <script src="./js/control-mode.js?v=20261231-dm1"></script>
+  <script src="./js/ros/dm-motion.js?v=20261231-dm1"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261231-dm2"></script>
+  <template id="console-scripts">
+    <script src="./lib/three-r128.min.js"></script>
+    <script src="./lib/STLLoader-umd.js"></script>
+    <script src="./lib/URDFLoader.js"></script>
+    <script src="./js/tcp-kinematics.js?v=20261231-dm1"></script>
+    <script src="./js/tcp-gizmo.js?v=20261231-dm1"></script>
+    <script src="./js/joint-callouts.js?v=20261231-dm1"></script>
+    <script src="./js/pose-library.js?v=20261231-dm1"></script>
+    <script src="./js/rebot-sim.js?v=20261231-dm1"></script>
+    <script src="./js/rebot-llm.js?v=20261231-dm1"></script>
+  </template>
+  <script src="./js/boot.js?v=20261231-dm1"></script>
 </body>
 </html>

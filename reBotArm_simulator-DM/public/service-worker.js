@@ -1,19 +1,29 @@
-const CACHE_NAME = 'rebot-arm-pwa-v96-dm-preset-smooth';
+const CACHE_NAME = 'rebot-arm-pwa-dm-20261231-2';
 const APP_SHELL = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/favicon.png',
-  '/css/rebot-sim.css?v=20260807-i18n1',
-  '/js/pwa.js?v=20260612-fakecarry1',
-  '/js/i18n.js?v=20260921-dm-preset-smooth1',
-  '/js/rebot-sim.js?v=20260921-dm-preset-smooth1',
-  '/js/ros/rebot-ros-client.js?v=20260920-manualgripper3',
-  '/js/ros/rebot-ros-ui.js?v=20260921-dm-preset-smooth1',
-  '/js/rebot-llm.js?v=20260807-i18n1',
-  '/lib/three-r128.min.js',
-  '/lib/STLLoader-umd.js',
-  '/lib/URDFLoader.js'
+  "/",
+  "/index.html",
+  "/manifest.webmanifest",
+  "/favicon.png",
+  "/models/dm-poses.png",
+  "/js/appearance.js?v=20261231-dm1",
+  "/css/rebot-sim.css?v=20261231-dm1",
+  "/js/pwa.js?v=20261231-dm1",
+  "/js/i18n.js?v=20261231-dm2",
+  "/js/ros/rebot-ros-client.js?v=20261231-dm2",
+  "/js/camera-window.js?v=20261231-dm1",
+  "/js/control-mode.js?v=20261231-dm1",
+  "/js/ros/dm-motion.js?v=20261231-dm1",
+  "/js/ros/rebot-ros-ui.js?v=20261231-dm2",
+  "/lib/three-r128.min.js",
+  "/lib/STLLoader-umd.js",
+  "/lib/URDFLoader.js",
+  "/js/tcp-kinematics.js?v=20261231-dm1",
+  "/js/tcp-gizmo.js?v=20261231-dm1",
+  "/js/joint-callouts.js?v=20261231-dm1",
+  "/js/pose-library.js?v=20261231-dm1",
+  "/js/rebot-sim.js?v=20261231-dm1",
+  "/js/rebot-llm.js?v=20261231-dm1",
+  "/js/boot.js?v=20261231-dm1"
 ];
 
 self.addEventListener('install', (event) => {
@@ -28,7 +38,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        keys.filter((key) => key.startsWith('rebot-arm-pwa-') && key !== CACHE_NAME).map((key) => caches.delete(key))
       ))
       .then(() => self.clients.claim())
   );

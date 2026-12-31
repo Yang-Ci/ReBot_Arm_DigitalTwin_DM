@@ -115,12 +115,13 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
  window.reBotRos = client;
 
+  const damping = document.getElementById("ros-slider-damping");
   const lastSent = new Map();
   const simTargetAngles = new Map();
   const mirrorHoldUntil = new Map();
   const physicsDragTargets = new Map();
   let physicsDragHoldUntil = 0;
-  const COMMAND_INTERVAL_MS = 45;
+  const COMMAND_INTERVAL_MS = 1000 / 60;
  const MIRROR_HOLD_MS = 1800;
   let latestJointPositions = null;
   let latestJointStateAt = 0;
@@ -166,7 +167,55 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
  let lastTrajectoryCancelled = false;
  let lastTrajectoryBusyWarnAt = 0;
 
- client.subscribe(REQUIRED_TOPICS.jointStates, 'sensor_msgs/msg/JointState', (msg) => handleJointStates(msg, false), { throttleRate: 0 });
+  let homeBusy = false;
+  let gravityStopPending = null;
+  let homeGeneration = 0;
+  let lastArmSummary = '';
+  let waitingForEnable = false;
+  let feedbackDriven = false;
+  let realDriver = false;
+  const feedback = window.DmMotion.feedbackRenderer(angles => {
+    if (!feedbackDriven) return;
+    window.reBotSim.setAngles(angles, {
+      source: 'ros', emit: false, forceFeedback: true, preserveGhost: true
+    });
+    if (simTargetAngles.size && [...simTargetAngles].every(([name, target]) =>
+      Math.abs(angles[name] - target) < (name === 'gripper' ? 0.0005 : 0.005))) {
+      window.reBotSim.setGhostVisible(false);
+      simTargetAngles.clear();
+    }
+  });
+  const sliders = window.DmMotion.sliderStream(publishInput, () => damping.valueAsNumber || 0);
+
+  function clearTargets() {
+    sliders.clear();
+    lastSent.clear();
+    simTargetAngles.clear();
+    mirrorHoldUntil.clear();
+    physicsDragTargets.clear();
+    window.reBotSim?.setGhostVisible(false);
+  }
+
+  function updateFeedbackMode() {
+    const active = Boolean(window.reBotSim && client.connected && els.mirror.checked && realDriver);
+    if (active === feedbackDriven) return;
+    feedbackDriven = active;
+    feedback.clear();
+    clearTargets();
+    window.reBotSim?.setHardwareFeedbackDriven(active);
+  }
+
+  function publishInput(name, value, commit) {
+    if (waitingForEnable || !controlAllowed(false) || trajectoryBusy || homeBusy || gravityStopPending || safeDisconnectBusy ||
+        (name !== 'gripper' && (hardwareTeachActive || gravityCompensationActive))) return;
+    const now = performance.now();
+    if (!commit && now - (lastSent.get(name) ?? -Infinity) < COMMAND_INTERVAL_MS - 0.5) return;
+    lastSent.set(name, now);
+    if (name === 'gripper') client.publishGripperCommand(value);
+    else client.publishJointCommand(name, value, { vlim: getVlim() });
+  }
+
+  client.subscribe(REQUIRED_TOPICS.jointStates, 'sensor_msgs/msg/JointState', (msg) => handleJointStates(msg, false), { throttleRate: 0 });
   client.subscribe(REQUIRED_TOPICS.physicsJointStates, 'sensor_msgs/msg/JointState', (msg) => handleJointStates(msg, true), { throttleRate: 33 });
   client.subscribe(REQUIRED_TOPICS.gripper, 'rebotarm_msgs/msg/JointMotorState', handleGripperState, { throttleRate: 80 });
   client.subscribe(REQUIRED_TOPICS.armStatus, 'rebotarm_msgs/msg/ArmStatus', handleArmStatus, { throttleRate: 200 });
@@ -179,6 +228,31 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   client.addEventListener('status', (event) => {
     const detail = event.detail || {};
     setStatus(detail.state, detail.message);
+    const online = detail.state === 'open';
+    const connecting = detail.state === 'connecting';
+    els.connect.hidden = online || connecting;
+    els.disconnect.hidden = !els.connect.hidden;
+    els.disconnect.disabled = !els.connect.hidden;
+    els.url.disabled = els.connect.hidden;
+    if (!online) {
+      homeGeneration++;
+      realDriver = false;
+      lastArmSummary = '';
+      waitingForEnable = false;
+      latestArmEnabled = false;
+      latestJointPositions = null;
+      latestJointStateAt = latestGripperAt = 0;
+      latestGripperStatusCode = null;
+      latestGripperPosition = null;
+      document.getElementById('ros-hardware-flag').hidden = true;
+      els.control.checked = false;
+      clearTargets();
+      updateFeedbackMode();
+      window.reBotSim?.stopMotion();
+      listedServices.clear();
+      listedTopics.clear();
+      listedActionServers.clear();
+    }
     if (detail.state !== 'connecting') {
       writeLog(detail.message || detail.state, detail.state === 'error' ? 'error' : detail.state === 'open' ? 'ok' : 'info');
     }
@@ -201,7 +275,15 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   });
 
   els.connect.addEventListener('click', () => {
-   const nextUrl = els.url.value.trim();
+   const nextUrl = els.url.value.trim() || els.url.placeholder;
+   let parsed;
+   try { parsed = new URL(nextUrl); } catch (_) { parsed = null; }
+   if (!parsed || !['ws:', 'wss:'].includes(parsed.protocol) || parsed.hash || parsed.username || parsed.password) {
+     els.url.focus();
+     setMessage(t('ros.invalidUrl'));
+     return;
+   }
+   els.url.value = nextUrl;
    if (!canConnectWebSocketUrl(nextUrl)) return;
     saveUrl(nextUrl);
    client.autoReconnect = true;
@@ -215,6 +297,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
  els.teachHardwareRecord?.addEventListener('click', toggleHardwareTeaching);
  els.enable.addEventListener('click', () => guardedCall(() => client.enable(), t('msg.reqEnable')));
  els.disable.addEventListener('click', () => {
+   homeGeneration++;
    void requestTrajectoryStop().finally(() => stopHardwareTeaching(true)).finally(() => {
      simTargetAngles.clear();
      mirrorHoldUntil.clear();
@@ -222,31 +305,49 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
    });
  });
  els.safeHome.addEventListener('click', () => { void safeHomeFromPanel(); });
- els.gravityStart.addEventListener('click', () => {
-    if (trajectoryBusy) {
-      warnTrajectoryBusy();
-      return;
+  els.gravityStart.addEventListener('click', async () => {
+    if (homeBusy || gravityStopPending || safeDisconnectBusy) return;
+    if (trajectoryBusy) return warnTrajectoryBusy();
+    if (!controlAllowed(true)) return;
+    clearTargets();
+    window.reBotSim?.stopMotion();
+    els.gravityStart.disabled = true;
+    try {
+      const result = await guardedOptionalService(
+        REQUIRED_SERVICES.gravityStart,
+        () => client.startGravityCompensation(),
+        t('msg.reqGravityStart')
+      );
+      if (result) updateGravityStatus(result.success === true, result.message, 'service');
+    } finally {
+      els.gravityStart.disabled = false;
     }
-    guardedOptionalService(
-      REQUIRED_SERVICES.gravityStart,
-      () => client.startGravityCompensation(),
-      t('msg.reqGravityStart')
-    );
   });
- els.gravityStop.addEventListener('click', () => {
-   void requestTrajectoryStop().finally(() => {
-   if (hardwareTeachActive) {
-     void stopHardwareTeaching(false);
-     return;
-   }
-   guardedOptionalService(
+  els.gravityStop.addEventListener('click', async () => {
+    if (gravityStopPending || homeBusy || safeDisconnectBusy) return;
+    els.gravityStop.disabled = true;
+    gravityStopPending = stopGravityFromPanel();
+    try {
+      await gravityStopPending;
+    } finally {
+      gravityStopPending = null;
+      els.gravityStop.disabled = false;
+    }
+  });
+
+  async function stopGravityFromPanel() {
+    await requestTrajectoryStop();
+    if (hardwareTeachActive) await stopHardwareTeaching(false);
+    const result = await guardedOptionalService(
       REQUIRED_SERVICES.gravityStop,
       () => client.stopGravityCompensation(),
       t('msg.reqGravityStop'),
       true
     );
-   });
- });
+    if (result?.success !== true) return false;
+    updateGravityStatus(false, result.message, 'service');
+    return true;
+  }
   els.gravityQuery.addEventListener('click', queryGravityCompensation);
  els.rosOpenGripper.addEventListener('click', () => sendGripper(OPEN_GRIPPER_M, { requireControl: true }));
  els.closeGripper.addEventListener('click', () => sendGripper(CLOSE_GRIPPER_M, { requireControl: true }));
@@ -284,16 +385,6 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   els.checkIk.addEventListener('click', checkIk);
   document.getElementById('ros-help-top')?.addEventListener('click', () => document.getElementById('ros-help-dialog')?.showModal());
   document.getElementById('ros-help-close')?.addEventListener('click', () => document.getElementById('ros-help-dialog')?.close());
-  const sidebar = document.querySelector('.control-panel');
-  const appShell = document.querySelector('.app-shell');
-  const collapseBtn = document.getElementById('sidebar-collapse');
-  collapseBtn?.addEventListener('click', () => {
-    if (!sidebar) return;
-    sidebar.classList.toggle('collapsed');
-    const collapsed = sidebar.classList.contains('collapsed');
-    collapseBtn.textContent = collapsed ? '▶' : '◀';
-    collapseBtn.title = collapsed ? t('panel.expand') : t('panel.collapse');
- });
  if (els.visionColor) els.visionColor.addEventListener('change', () => {
     if (els.visionColor.value === 'auto') autoVisionTargetColor = '';
     if (!visionSequenceBusy) updateSelectedVisionTarget();
@@ -304,19 +395,28 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   if (els.visionPlaceDemo) els.visionPlaceDemo.addEventListener('click', runVisionPlaceDemo);
   if (els.stopPath) {
  els.stopPath.addEventListener('click', () => {
+      homeGeneration++;
       void requestTrajectoryStop();
  });
   }
 
+ els.mirror.addEventListener('change', updateFeedbackMode);
  els.control.addEventListener('change', () => {
    if (els.control.checked) {
+     clearTargets();
+     window.reBotSim?.stopMotion();
      writeLog(t('log.controlLockOpen'), 'info');
-   } else if (hardwareTeachActive) {
-     void stopHardwareTeaching(true);
+   } else {
+     homeGeneration++;
+     void requestTrajectoryStop();
+     if (hardwareTeachActive) void stopHardwareTeaching(true);
    }
  });
 
-  waitForSimApi((sim) => sim.onCommand((command) => forwardSimCommand(command)));
+  waitForSimApi(sim => {
+    updateFeedbackMode();
+    sim.onCommand(forwardSimCommand);
+  });
 
   setStatus('closed', t('msg.rosNotConnected'));
   updateDiagnostics();
@@ -334,11 +434,11 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
         window.reBotSim.setMujocoPhysicsActive(true);
       }
    }
-    const useForDisplay = isPhysicsFeedback || !hasFreshPhysicsJointFeedback(now);
+    const useForDisplay = !feedbackDriven && (isPhysicsFeedback || !hasFreshPhysicsJointFeedback(now));
     const next = {};
     msg.name.forEach((name, index) => {
       const simName = normalizeJointName(name);
-      if (!simName || typeof msg.position[index] !== 'number') return;
+      if (!simName || !Number.isFinite(msg.position[index])) return;
       next[simName] = msg.position[index];
     });
 
@@ -357,6 +457,11 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       appendHardwareTeachingFeedback(jointStamp, recordedGripperPosition);
     }
     if (!isPhysicsFeedback) updateFeedbackError(next);
+    if (feedbackDriven && !isPhysicsFeedback) {
+      const measured = Object.fromEntries(JOINT_NAMES.map(name => [name, next[name]]));
+      if (Number.isFinite(next.finger_left)) measured.gripper = fingerOpeningToGripperCommand(next.finger_left);
+      feedback.push(measured, now);
+    }
 
     if (useForDisplay && (isPhysicsFeedback || els.mirror.checked) && Object.keys(next).length) {
       let holdStaleDragFrame = false;
@@ -426,7 +531,10 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       if (latestGripperStatusCode === 0) gripperAssistActive = false;
     }
     updateGripperModeDisplay();
-    if (els.mirror.checked && !hasFreshPhysicsJointFeedback() && window.reBotSim && typeof msg.position === 'number') {
+    if (feedbackDriven && !Number.isFinite(latestJointPositions?.finger_left)) {
+      feedback.push({ gripper: msg.position }, performance.now());
+    }
+    if (!feedbackDriven && els.mirror.checked && !hasFreshPhysicsJointFeedback() && window.reBotSim && typeof msg.position === 'number') {
       const holdUntil = mirrorHoldUntil.get('gripper') || 0;
       const target = simTargetAngles.get('gripper');
       const reachedTarget = typeof target === 'number' && Math.abs(target - msg.position) < 0.003;
@@ -463,15 +571,35 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
 
   function handleArmStatus(msg) {
     fakeDriverDetected = String(msg && msg.mode || '').toLowerCase().startsWith('fake_');
+    realDriver = Boolean(msg?.mode) && !fakeDriverDetected;
+    document.getElementById('ros-hardware-flag').hidden = !realDriver;
+    updateFeedbackMode();
+    if (latestArmEnabled && !msg.enabled) homeGeneration++;
     latestArmEnabled = Boolean(msg && msg.enabled);
     const enabled = msg.enabled ? t('st.enabled') : t('st.disabled');
     const mode = msg.mode || 'unknown';
-   const machine = msg.state_machine || 'unknown';
-    const errors = Array.isArray(msg.error_codes) && msg.error_codes.length ? t('fb.errors', {codes: msg.error_codes.join(', ')}) : '';
-   if (!visionSequenceBusy) {
-      setMessage(t('fb.armStatus', {enabled, mode, machine, errors}));
-   }
-   updateGravityStatus(machine === 'GRAVITY_COMP', machine, 'arm');
+    const machine = msg.state_machine || 'unknown';
+    const wasWaiting = waitingForEnable;
+    waitingForEnable = machine === 'WAITING_FOR_ENABLE';
+    if (waitingForEnable !== wasWaiting) {
+      clearTargets();
+      // Motion services are only registered after the SDK takes control.
+      if (wasWaiting) void runDiagnostics();
+    }
+    const codes = Array.isArray(msg.error_codes) ? msg.error_codes.map(code =>
+      code.startsWith('DM_COLLISION: ') ? t('msg.jointCollision', { pair: code.slice(14) }) : code
+    ) : [];
+    const errors = codes.length ? t('fb.errors', {codes: codes.join(', ')}) : '';
+    const summary = waitingForEnable
+      ? t('msg.retryEnable', {errors: codes.join(', ')})
+      : t('fb.armStatus', {enabled, mode, machine, errors});
+    if (!visionSequenceBusy && lastArmSummary !== summary) {
+      setMessage(summary);
+      lastArmSummary = summary;
+      if (errors) writeLog(summary, 'warn');
+    }
+    const active = machine === 'GRAVITY_COMP' && msg.control_loop_active !== false;
+    updateGravityStatus(active, machine, 'arm');
    if (machine === 'GRAVITY_COMP') hardwareTeachModeConfirmed = true;
    if (hardwareTeachActive && hardwareTeachModeConfirmed && machine !== 'GRAVITY_COMP') {
      void stopHardwareTeaching(false);
@@ -534,7 +662,8 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
 
       hardwareTeachActive = true;
       hardwareTeachGravityStarted = true;
-      if (!els.mirror.checked) els.mirror.checked = true;
+      els.mirror.checked = true;
+      updateFeedbackMode();
       if (window.reBotSim && typeof window.reBotSim.beginHardwareTeaching === 'function') {
         if (!window.reBotSim.beginHardwareTeaching()) {
           window.reBotSim.stopTeachingReplay();
@@ -585,7 +714,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
         if (
           shouldCloseGripperAfterHome
           && homeResult
-          && homeResult.success !== false
+          && homeResult.success === true
           && client.connected
         ) {
           await commandGripperAndWait(
@@ -609,21 +738,42 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     }
   }
 
-  async function safeHomeFromPanel() {
-    await requestTrajectoryStop();
-    await stopHardwareTeaching(true);
-    simTargetAngles.clear();
-    mirrorHoldUntil.clear();
-    const result = await guardedCall(
-      () => client.safeHome(),
-      t('msg.reqSafeHome')
-    );
-    if (!result || result.success === false || !client.connected) return;
-    await commandGripperAndWait(
-      CLOSE_GRIPPER_M,
-      t('msg.safeHomeCloseGripper'),
-      { minWaitMs: 350, requireReached: false }
-    );
+  async function safeHomeFromPanel(zeroPreset = null) {
+    if (homeBusy || safeDisconnectBusy || waitingForEnable || !controlAllowed(true)) return;
+    const generation = homeGeneration;
+    const stillAllowed = () => generation === homeGeneration && !safeDisconnectBusy &&
+      !waitingForEnable && controlAllowed(false) && (!realDriver || latestArmEnabled);
+    homeBusy = true;
+    els.safeHome.disabled = true;
+    try {
+      if (gravityStopPending) {
+        const deadline = performance.now() + 2000;
+        setMessage(t('msg.waitGravityStop'));
+        const stopped = await Promise.race([gravityStopPending, sleep(2000).then(() => false)]);
+        if (!stopped || !stillAllowed() || performance.now() > deadline) {
+          clearTargets();
+          writeLog(t('msg.homeCancelled'), 'warn');
+          return;
+        }
+      }
+      if (zeroPreset) {
+        forwardJointBatch(zeroPreset);
+        return;
+      }
+      await requestTrajectoryStop();
+      if (hardwareTeachActive) await stopHardwareTeaching(true);
+      if (!stillAllowed()) return;
+      const result = await guardedCall(() => client.safeHome(), t('msg.reqSafeHome'));
+      if (result?.success !== true || !stillAllowed()) return;
+      await commandGripperAndWait(
+        CLOSE_GRIPPER_M,
+        t('msg.safeHomeCloseGripper'),
+        { minWaitMs: 350, requireReached: false }
+      );
+    } finally {
+      homeBusy = false;
+      els.safeHome.disabled = false;
+    }
   }
 
   function finishHardwareTeachLocal(message) {
@@ -653,6 +803,26 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   function forwardSimCommand(command) {
+    if (waitingForEnable || homeBusy || safeDisconnectBusy) return;
+    if (gravityStopPending) {
+      // Only a deliberate zero preset may wait for stop. Never replay stale
+      // manual inputs, teaching commands or arbitrary poses after a switch.
+      if (command.type === 'joint-batch' && command.source === 'preset' &&
+          [...JOINT_NAMES, 'gripper'].every(name => command.joints?.[name] === 0)) {
+        void safeHomeFromPanel(command);
+      }
+      return;
+    }
+    if (gravityCompensationActive && command.name !== 'gripper') {
+      if (command.source === 'slider') setMessage(t('msg.stopGravityForSlider'));
+      return;
+    }
+    if (feedbackDriven && !els.control.checked && command.source === 'slider') {
+      setMessage(t('msg.controlLockClosed'));
+      return;
+    }
+    if (command.type !== 'joint') sliders.clear();
+    if (command.type === 'tcp-drag-start') clearTargets();
     const isGripperCommand = command
       && command.type === 'joint'
       && command.name === 'gripper';
@@ -687,27 +857,28 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       return;
     }
     if (!command || command.type !== 'joint') return;
+    if (!Number.isFinite(command.value)) return;
     simTargetAngles.set(command.name, command.value);
     mirrorHoldUntil.set(command.name, performance.now() + MIRROR_HOLD_MS);
 
-    if (els.mirror.checked && !els.control.checked && command.source === 'slider') {
+    if (client.connected && els.mirror.checked && !els.control.checked && command.source === 'slider') {
       els.mirror.checked = false;
+      updateFeedbackMode();
+      window.reBotSim.setAngles({ [command.name]: command.value }, { emit: false });
       writeLog(t('log.mirrorPaused'), 'warn');
     }
 
     if (!controlAllowed(false)) return;
 
-    const now = performance.now();
-    const last = lastSent.get(command.name) || 0;
-    if (now - last < COMMAND_INTERVAL_MS) return;
-    lastSent.set(command.name, now);
-
-    if (command.name === 'gripper') {
-     client.publishGripperCommand(command.value);
-      writeLog(t('log.gripperCmdShort', {mm: (command.value * 1000).toFixed(0)}), 'info');
-     return;
+    if (feedbackDriven && command.source === 'slider') {
+      window.reBotSim.setFeedbackTarget(Object.fromEntries(simTargetAngles));
     }
-    client.publishJointCommand(command.name, command.value, { vlim: getVlim() });
+    if (command.source === 'slider') {
+      const initial = window.reBotSim.getAngles()[command.name];
+      sliders.push(command.name, command.value, command.phase, initial);
+    } else {
+      publishInput(command.name, command.value, command.phase === 'commit');
+    }
   }
 
   async function executeCurrentPoseCommand(command) {
@@ -778,6 +949,12 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       points = buildTeachingTrajectoryPoints(waypoints);
     }
 
+    if (!fakeDriverDetected) {
+      points = withFiniteDifferenceVelocities(window.DmMotion.retime(points));
+      waypoints = waypoints.map((point, i) => ({
+        ...point, t: rosTimeToSeconds(points[endpointOnly ? points.length - 1 : i + 1].time_from_start) * 1000
+      }));
+    }
     const label = endpointOnly
       ? t('msg.teachEndpointDone')
       : `${t('teach.replay')} (${waypoints.length} / ${recordedDuration.toFixed(1)}s)`;
@@ -896,7 +1073,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   function forwardTcpTarget(command) {
-    if (!client.connected || !command || !command.target_ros) return;
+    if (!controlAllowed(false) || !command?.target_ros) return;
     const now = performance.now();
     if (now - lastTargetPoseSent < COMMAND_INTERVAL_MS) return;
     lastTargetPoseSent = now;
@@ -910,14 +1087,6 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     const joints = command && command.joints && typeof command.joints === 'object' ? command.joints : {};
     const names = [...JOINT_NAMES, 'gripper'].filter((name) => typeof joints[name] === 'number' && Number.isFinite(joints[name]));
     if (!names.length) return;
-
-    if (command.source === 'preset' && trajectoryBusy) {
-      warnTrajectoryBusy();
-      if (window.reBotSim && typeof window.reBotSim.cancelPendingMove === 'function') {
-        window.reBotSim.cancelPendingMove();
-      }
-      return;
-    }
 
     const holdUntil = performance.now() + MIRROR_HOLD_MS;
     const holdDragPhysics = command.source === 'tcp-drag-commit';
@@ -936,6 +1105,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       physicsDragHoldUntil = holdUntil;
     }
 
+    if (gravityCompensationActive) return;
     if (command.source === 'preset') {
       void runSmoothPresetTransition(command, joints);
       return;
@@ -984,14 +1154,21 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     const points = buildSmoothJointMovePoints(start, goal, duration);
     const label = `${command.label || '姿态预设'}（平滑 ${duration.toFixed(1)} 秒）`;
 
+    // The real controller publishes trajectory feedback only after POS_VEL
+    // takeover. Don't start closing the gripper if the arm cannot take over.
+    let gripperTask;
+    const startGripper = () => {
+      if (!gripperTask && !playback.cancelled && controlAllowed(false) && Number.isFinite(gripperGoal)) {
+        gripperTask = replaySmoothPresetGripper(gripperStart, gripperGoal, duration, playback);
+      }
+    };
     try {
-      const trajectoryTask = sendTrajectory(points, label);
-      const gripperTask = Number.isFinite(gripperGoal)
-        ? replaySmoothPresetGripper(gripperStart, gripperGoal, duration, playback)
-        : Promise.resolve(true);
+      const trajectoryTask = sendTrajectory(points, label, { onFirstFeedback: startGripper });
+      if (!realDriver) startGripper();
       const result = await trajectoryTask;
       const armSucceeded = trajectoryResultSucceeded(result);
       if (!armSucceeded) playback.cancelled = true;
+      else startGripper(); // Some bridges deliver only the final result.
       await gripperTask;
       if (armSucceeded && !playback.cancelled) {
         writeLog(`${command.label || '姿态预设'}平滑切换完成`, 'ok');
@@ -1087,8 +1264,8 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       ? t('ros.gripperModeAssist')
       : (manuallyFree ? t('ros.gripperModeFree') : t('ros.gripperModeHolding'));
     els.gripperMode.style.color = gripperAssistActive
-      ? '#ffd27a'
-      : (manuallyFree ? '#d7fff4' : '#ffe0b0');
+      ? 'var(--amber)'
+      : (manuallyFree ? 'var(--green)' : 'var(--amber)');
   }
 
   async function runDiagnostics() {
@@ -1116,10 +1293,10 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       if (els.visionStatus && !topicList.includes(REQUIRED_TOPICS.visionDetections)) {
         els.visionStatus.textContent = t('st.waitNode');
       }
-      if (!listedServices.has(REQUIRED_SERVICES.gravityStatus)) {
+      if (!realDriver && !listedServices.has(REQUIRED_SERVICES.gravityStatus)) {
         updateGravityStatus(false, t('st.serviceUnavailable'));
       }
-      if (!hasActionServer(`/${NS}/follow_joint_trajectory`)) {
+      if (!waitingForEnable && !hasActionServer(`/${NS}/follow_joint_trajectory`)) {
         writeLog(t('log.lowLevelFallbackInfo'), 'info');
       }
    } catch (error) {
@@ -1199,9 +1376,11 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   function requestTrajectoryStop() {
+    clearTargets();
     const simReplayActive = window.reBotSim
       && typeof window.reBotSim.isTeachingReplayActive === 'function'
       && window.reBotSim.isTeachingReplayActive();
+    window.reBotSim?.stopMotion();
     if (
       !trajectoryBusy
       && !lowLevelPlayback
@@ -1212,13 +1391,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     trajectoryCancelRequested = true;
     if (activeTeachingGripperReplay) activeTeachingGripperReplay.cancelled = true;
     if (activePresetGripperTransition) activePresetGripperTransition.cancelled = true;
-    if (window.reBotSim && typeof window.reBotSim.cancelPendingMove === 'function') {
-      window.reBotSim.cancelPendingMove();
-    }
     cancelLowLevelPlayback();
-    if (simReplayActive && typeof window.reBotSim.stopTeachingReplay === 'function') {
-      window.reBotSim.stopTeachingReplay();
-    }
     if (trajectoryBusy && client.connected && typeof client.cancelActionGoals === 'function') {
       client.cancelActionGoals(FOLLOW_JOINT_TRAJECTORY_ACTION);
       client.cancelActionGoals(MOVE_TO_POSE_ACTION);
@@ -1232,7 +1405,9 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       warnTrajectoryBusy();
       return false;
     }
+    sliders.clear();
     trajectoryBusy = true;
+    window.reBotSim?.setRosMotionActive(true);
     trajectoryBusyLabel = label;
     trajectoryCancelRequested = false;
     lastTrajectoryCancelled = false;
@@ -1243,6 +1418,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   function finishTrajectoryBusy() {
     lastTrajectoryCancelled = trajectoryCancelRequested;
     trajectoryBusy = false;
+    window.reBotSim?.setRosMotionActive(false);
     trajectoryBusyLabel = '';
     trajectoryCancelRequested = false;
     trajectoryBusyPromise = null;
@@ -1264,6 +1440,9 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     if (!beginTrajectoryBusy(optimisticMessage || t('log.trajectoryDefault'))) return false;
 
     const label = optimisticMessage || t('log.trajectoryDefault');
+    if (!fakeDriverDetected && options?.profile !== 'teaching-replay') {
+      points = withFiniteDifferenceVelocities(window.DmMotion.retime(points));
+    }
     const execution = runTrajectory(points, label, options);
     trajectoryBusyPromise = execution.finally(finishTrajectoryBusy);
     return trajectoryBusyPromise;
@@ -1272,10 +1451,8 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   async function runTrajectory(points, optimisticMessage, options) {
     const simulationTaskServerDetected = listedServices.has(REQUIRED_SERVICES.recordStart);
     if (
-      options &&
-      options.profile === 'teaching-replay' &&
-      !fakeDriverDetected &&
-      !simulationTaskServerDetected
+      realDriver || (options?.profile === 'teaching-replay' &&
+        !fakeDriverDetected && !simulationTaskServerDetected)
     ) {
       // The real controller exposes FollowJointTrajectory even when rosapi
       // omits hidden action services from its advertisement list.
@@ -1338,14 +1515,14 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
 
   function syncSimArmFromTrajectoryPoint(point) {
     if (!window.reBotSim || typeof window.reBotSim.setAngles !== 'function') return;
-    if (hasFreshPhysicsJointFeedback()) return;
+    if (feedbackDriven || hasFreshPhysicsJointFeedback()) return;
     const angles = {};
     JOINT_NAMES.forEach((name, index) => {
       const pos = Number(point.positions[index]);
       if (Number.isFinite(pos)) angles[name] = pos;
     });
     if (Object.keys(angles).length) {
-      window.reBotSim.setAngles(angles, { source: 'trajectory-playback' });
+      window.reBotSim.setAngles(angles, { source: 'ros', forceFeedback: true, emit: false });
     }
   }
 
@@ -1484,7 +1661,9 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   async function guardedOptionalService(serviceName, call, optimisticMessage, allowWithoutControl, options) {
-   if (listedServices.size && !listedServices.has(serviceName)) {
+    // The bridge can discover services before the hardware node finishes
+    // startup. A stale rosapi snapshot must not block the DM services.
+    if (!realDriver && listedServices.size && !listedServices.has(serviceName)) {
       const message = t('msg.serviceNotFound', {name: serviceName});
      updateGravityStatus(false, t('st.serviceUnavailable'));
       setMessage(message);
@@ -1499,6 +1678,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
 
   async function disconnectRos() {
     if (safeDisconnectBusy) return;
+    homeGeneration++;
     await requestTrajectoryStop();
     await stopHardwareTeaching(true);
     simTargetAngles.clear();
@@ -1509,22 +1689,23 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       return;
     }
 
+    if (!controlAllowed(true)) return;
     safeDisconnectBusy = true;
     els.disconnect.disabled = true;
     try {
       setMessage(t('msg.disconnectHome'));
       writeLog(t('log.disconnectHomeStart'), 'info');
       const homeResult = await client.safeHome();
-      if (homeResult && homeResult.success === false) {
-        throw new Error(homeResult.message || t('msg.safeHomeFail'));
+      if (homeResult?.success !== true) {
+        throw new Error(homeResult?.message || t('msg.safeHomeFail'));
       }
       writeLog(t('log.disconnectHomeDone'), 'ok');
 
       setMessage(t('msg.disconnectDisable'));
       writeLog(t('log.disconnectDisableStart'), 'info');
       const disableResult = await client.disable();
-      if (disableResult && disableResult.success === false) {
-        throw new Error(disableResult.message || t('msg.disableFail'));
+      if (disableResult?.success !== true) {
+        throw new Error(disableResult?.message || t('msg.disableFail'));
       }
       writeLog(t('log.disconnectDisableDone'), 'ok');
       client.disconnect();
@@ -2582,7 +2763,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     if (!count) return;
    const rms = Math.sqrt(sumSq / count);
     els.feedbackError.textContent = t('fb.errorMax', {max: (maxError * 180 / Math.PI).toFixed(2), joint: worstJoint || '', rms: (rms * 180 / Math.PI).toFixed(2)});
-   els.feedbackError.style.color = maxError < 0.035 ? '#d7fff4' : (maxError < 0.12 ? '#ffe0b0' : '#ffd1c9');
+   els.feedbackError.style.color = maxError < 0.035 ? 'var(--green)' : (maxError < 0.12 ? 'var(--amber)' : 'var(--red)');
   }
 
   function updateGravityStatus(active, detail, source) {
@@ -2597,6 +2778,10 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       nextActive === gravityCompensationActive
     ) return;
 
+    if (nextActive !== gravityCompensationActive) {
+      clearTargets();
+      lastArmSummary = '';
+    }
     gravityCompensationActive = nextActive;
     gravityStatusSource = nextSource;
     if (!els.gravityStatus) return;
@@ -2604,7 +2789,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     if (detail && detail !== 'GRAVITY_COMP') {
       els.gravityStatus.textContent += ` / ${detail}`;
     }
-    els.gravityStatus.style.color = nextActive ? '#d7fff4' : '#ffe0b0';
+    els.gravityStatus.style.color = nextActive ? 'var(--green)' : 'var(--amber)';
   }
 
   function maybeSendGripper(position) {
@@ -2765,19 +2950,17 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     const feedback = typeof latestGripperPosition === 'number' ? t('fb.gripperFb', {mm: Math.round(latestGripperPosition * 1000)}) : '';
     setMessage(t('msg.gripperCmdPublished', {mm: Math.round(position * 1000), fb: feedback}));
     writeLog(t('log.gripperCmd', {mm: Math.round(position * 1000), topic: '/' + NS + '/gripper/cmd'}), 'ok');
-   window.setTimeout(() => {
-      if (client.connected) client.publishGripperCommand(position);
-    }, 120);
+
   }
 
   function syncSimGripper(position) {
     if (!window.reBotSim || typeof window.reBotSim.setGripperWidth !== 'function') return;
-    if (hasFreshPhysicsJointFeedback()) return;
-    window.reBotSim.setGripperWidth(position, { source: 'ui', animate: true });
+    if (feedbackDriven || hasFreshPhysicsJointFeedback()) return;
+    window.reBotSim.setGripperWidth(position, { source: 'ros', forceFeedback: true, emit: false, animate: true });
   }
 
   function getVlim() {
-    return clamp(Number(els.vlim.value) || 1.2, 0.05, 3);
+    return clamp(Number(els.vlim.value) || 1.2, 0.05, 1.5);
   }
 
   function getTrajectoryDuration() {
@@ -2865,7 +3048,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       // Re-render gravity compensation status
       if (els.gravityStatus) {
         els.gravityStatus.textContent = gravityCompensationActive ? t('st.running') : t('st.notRunning');
-        els.gravityStatus.style.color = gravityCompensationActive ? '#d7fff4' : '#ffe0b0';
+        els.gravityStatus.style.color = gravityCompensationActive ? 'var(--green)' : 'var(--amber)';
       }
       // Re-render vision pick/place demo buttons
       if (els.visionPickDemo) {

@@ -6,6 +6,20 @@
 
 本仓库覆盖完整软件链路：机械臂 ROS 2 接口、真机驱动、Fake Driver、MuJoCo 动力学与抓取、real2sim 同步、力矩对比、虚拟相机、颜色检测、Three.js 网页控制台以及 LLM/MCP 控制。
 
+## DM 模型和工具坐标系
+
+URDF、网格和 MuJoCo 场景来自 [Seeed reBot-DevArm 的 DM 模型（a5dc7d8）](https://github.com/Seeed-Projects/reBot-DevArm/tree/a5dc7d8b2c822d90ede0bb0dd4796822a998216d/Rebot_Arm_description/DM)。ROS 2、MoveIt 和[网页控制台](./reBotArm_simulator-DM/README.md)共用机械描述。夹爪命令仍表示双指总开口（0–100 mm），齿轮跟随左指运动，无需额外的电机命令。
+
+**复用旧位姿前请核对 TCP。** MoveIt 的 `gripper_tcp` 和完整 MuJoCo 场景的 `tcp` 现在与 `end_link` 重合。原来按 −105 mm 偏移保存的笛卡尔目标可在 MuJoCo 中用 `tcp_legacy` 复核。换用新 TCP 时，将该目标沿自身 X 轴正向平移 105 mm。关节角记录无需此转换。仿真抓取示例使用 `grasp_center`（局部 X 为 −32 mm）。
+
+真机驱动对 `FollowJointTrajectory` 各段按单关节 0.60 rad/s 上限延长时间，保留停顿。网页同步调整示教回放的夹爪时序。安全回零服务在六轴反馈全部落入零位 ±0.03 rad 后才报告成功。
+
+安装 MuJoCo 和 NumPy 后，在仓库根目录执行以下命令可比对上游文件。省略 `--upstream` 及路径可只检查本地模型。
+
+```bash
+python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-DevArm/Rebot_Arm_description/DM
+```
+
 ## 硬件要求
 
 - **机械臂**: reBot Arm B601-DM
@@ -23,7 +37,7 @@
 | Node.js | ≥ 18 | `apt install nodejs` |
 | MuJoCo | 3.10+ | `pip install mujoco` |
 | Pinocchio | 4.1+ | `pip install pin` |
-| MotorBridge | 0.5+ | `pip install motorbridge` |
+| MotorBridge | 0.6.1 | `pip install motorbridge==0.6.1` |
 
 ## 依赖总览
 
@@ -43,7 +57,7 @@
 | --- | --- | --- | --- |
 | ROS 2 (Jazzy/Humble) | 系统 | rclpy、消息类型、rosbridge | `apt install ros-${ROS_DISTRO}-desktop ros-${ROS_DISTRO}-rosbridge-suite` |
 | reBotArm_control_py SDK | GitHub | RebotArm、IK、动力学、重力补偿 | 见下方安装步骤 |
-| motorbridge | pip | 达妙电机 CAN 通信 | `pip install motorbridge` |
+| motorbridge | pip | 达妙电机 CAN 通信 | `pip install motorbridge==0.6.1` |
 | pinocchio (pin) | pip (cmeel) | 刚体动力学模型 | `pip install pin` |
 | mujoco | pip | 物理仿真引擎 | `pip install mujoco` |
 | numpy | pip | 数值计算 | `pip install numpy` |
@@ -76,6 +90,7 @@ SDK 提供真机驱动、逆运动学、动力学计算和重力补偿，是核�
 cd ~
 git clone https://github.com/Seeed-Projects/reBotArm_control_py.git
 cd reBotArm_control_py
+git checkout 41e499d47d3b4902cdbf0fc646a75a20a1adc119
 pip install -e .    # 可编辑安装，或直接用 sys.path 引用
 ```
 
@@ -128,7 +143,7 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 │     └─ rebotarm_agent/            MCP Server 与文本 Agent
 └─ reBotArm_simulator-DM/           Node.js + Three.js 网页控制台
    ├─ public/                       页面、样式、前端逻辑
-   └─ split_meshes/grouped_gripper/ 网页夹爪网格
+   └─ mesh-bundle.js                按 URDF 生成压缩网格
 ```
 
 ## 仿真模式
@@ -157,13 +172,23 @@ cd ReBot_Arm_DigitalTwin_DM
 ./setup.sh --check
 ```
 
-统一启动入口：
+### 一键启动 DM 真机和网页
+
+DM 冷启动时，驱动校验六轴反馈、使能电机，再按使能后的实测角度原位保持。启动不做模型碰撞预检，启动前请确认连杆和周围物体有间隙。运行时保留 SDK 位置反馈碰撞保护和运动路径检查。若发生运行时保护停机，电机可能失能。
+
+若出现 `DM_HOLD_ONLY`，实测角度在反馈容差内，但超出了运动指令范围。六轴只保持原位，不自动拉回零位，也不接受运动、回零或切入重补。先可靠支撑并失能，检查实际位置和零点，恢复到运动范围后重新使能。
 
 ```bash
-# 启动前确认设备节点并赋予权限
-ls /dev/ttyACM*
-sudo chmod 666 /dev/ttyACM* 
+cd ~/ReBot_Arm_DigitalTwin_DM
+./rebotarm start all
 ```
+
+驱动启动会自动使能电机，正常退出时 SDK 可能回零。请留出运动空间，确保当前用户能读写 `/dev/ttyACM0`。入口检查 MotorBridge 的 Python 包和动态库均为 0.6.1。默认仅在本机启动网页和桥接。打开 [DM 控制台](http://127.0.0.1:3001)，使用 `ws://127.0.0.1:9090` 点击「连接」。
+
+如果已经启动同一工作区的 DM 驱动、网页或桥接，命令会复用它们。按 Ctrl+C 只停止本次命令新启动的进程。使用其他串口时可执行 `SERIAL_CHANNEL=/dev/ttyACM1 ./rebotarm start all`。
+
+也可以分开启动各项服务。
+
 ```bash
 ./rebotarm start web   # rosbridge + 网页
 ./rebotarm start dm    # DM 真机（单独终端）
@@ -191,7 +216,6 @@ ros2 launch rebotarm_bringup fake_bringup.launch.py
 ```bash
 # 确认设备节点并赋予权限
 ls /dev/ttyACM0 #默认为ACM0
-sudo chmod 666 /dev/ttyACM0 
 
 # 启动真机驱动
 ros2 launch rebotarm_bringup bringup.launch.py channel:=/dev/ttyACM0
@@ -237,7 +261,7 @@ node server.js
 1. 勾选「允许网页向真实机械臂发控制」（连接真机控制器时会弹出二次确认）
 2. 点击「使能」按钮
 
-三步完成后，拖动关节滑块或点击夹爪按钮即可控制真机。
+确认已使能后，使用关节滑块控制真机。要用手引导机械臂，点击「启动重补」并确认显示「运行中」。要恢复滑块控制，点击「停止重补」并等到显示「未运行」。如果网页提示自碰撞，请勿继续向该方向拖动。
 
 ### 4. Real2Sim 同步
 
@@ -407,7 +431,8 @@ sed -i 's/include-system-site-packages = false/include-system-site-packages = tr
 | --- | --- | --- |
 | SDK API 不兼容 | 仓库使用旧 API（`RobotArm`），DM SDK 用新 API（`RebotArm`） | 重写 `hardware_manager.py` 21 处 |
 | rosbridge 缺依赖 | venv 隔离了系统包 | 启用 `include-system-site-packages` |
-| 关节滑块控不了真机 | pos_vel 循环覆盖单关节命令 | 
+| 关节滑块控不了真机 | SDK 每周期覆盖直接写入的关节目标 | 通过 SDK 位置循环逐步更新目标，保留速度限制和碰撞检测 |
+| 重补启动失败 | 切换模式时访问旧 SDK 字段 | 检查反馈后切换，失败时尝试按实测位置恢复保持 |
 | 重力补偿停止异常 | `self._arm.mode_pos_vel()` 应为 `self._arm.arm.mode_pos_vel()` | 修正调用路径 |
 
 ## 文档

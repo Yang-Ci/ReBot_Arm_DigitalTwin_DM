@@ -6,6 +6,20 @@ A ROS 2 + MuJoCo simulation and web control project for the reBot Arm B601-DM (D
 
 This repository covers the full software stack: arm ROS 2 interface, real-robot driver, Fake Driver, MuJoCo dynamics and grasping, real2sim sync, torque comparison, virtual camera, color detection, Three.js web console, and LLM/MCP control.
 
+## DM model and tool frames
+
+The URDF, meshes and MuJoCo scenes follow [Seeed reBot-DevArm DM at a5dc7d8](https://github.com/Seeed-Projects/reBot-DevArm/tree/a5dc7d8b2c822d90ede0bb0dd4796822a998216d/Rebot_Arm_description/DM). ROS 2, MoveIt and the [web console](./reBotArm_simulator-DM/README.md) share the description. Gripper commands specify the full 0–100 mm opening. The pinion follows the left finger.
+
+**Check saved Cartesian targets before reuse.** MoveIt `gripper_tcp` and the full MuJoCo models' `tcp` now coincide with `end_link`. For targets recorded at the previous −105 mm offset, use MuJoCo's `tcp_legacy` or translate the target by +105 mm along its own X axis. Joint angles require no conversion. The simulated grasp example uses `grasp_center` at local X = −32 mm.
+
+The hardware driver stretches fast `FollowJointTrajectory` segments to 0.60 rad/s per joint and preserves pauses. The console adjusts teaching replay gripper timing accordingly. Successful homing requires all six joint readings to be within 0.03 rad of zero.
+
+With MuJoCo and NumPy installed, run this from the repository root. Omit the option and path to check the local model alone.
+
+```bash
+python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-DevArm/Rebot_Arm_description/DM
+```
+
 ## Hardware Requirements
 
 - **Arm**: reBot Arm B601-DM
@@ -23,7 +37,7 @@ This repository covers the full software stack: arm ROS 2 interface, real-robot 
 | Node.js | ≥ 18 | `apt install nodejs` |
 | MuJoCo | 3.10+ | `pip install mujoco` |
 | Pinocchio | 4.1+ | `pip install pin` |
-| MotorBridge | 0.5+ | `pip install motorbridge` |
+| MotorBridge | 0.6.1 | `pip install motorbridge==0.6.1` |
 
 ## Dependencies
 
@@ -43,7 +57,7 @@ This repository covers the full software stack: arm ROS 2 interface, real-robot 
 | --- | --- | --- | --- |
 | ROS 2 (Jazzy/Humble) | System | rclpy, message types, rosbridge | `apt install ros-${ROS_DISTRO}-desktop ros-${ROS_DISTRO}-rosbridge-suite` |
 | reBotArm_control_py SDK | GitHub | RebotArm, IK, dynamics, gravity compensation | See install steps below |
-| motorbridge | pip | Damiao motor CAN communication | `pip install motorbridge` |
+| motorbridge | pip | Damiao motor CAN communication | `pip install motorbridge==0.6.1` |
 | pinocchio (pin) | pip (cmeel) | Rigid-body dynamics model | `pip install pin` |
 | mujoco | pip | Physics simulation engine | `pip install mujoco` |
 | numpy | pip | Numerical computing | `pip install numpy` |
@@ -76,6 +90,7 @@ The SDK provides real-robot driver, inverse kinematics, dynamics, and gravity co
 cd ~
 git clone https://github.com/Seeed-Projects/reBotArm_control_py.git
 cd reBotArm_control_py
+git checkout 41e499d47d3b4902cdbf0fc646a75a20a1adc119
 pip install -e .    # Editable install, or use sys.path directly
 ```
 
@@ -128,7 +143,7 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 │     └─ rebotarm_agent/            MCP Server and text Agent
 └─ reBotArm_simulator-DM/           Node.js + Three.js web console
    ├─ public/                       Pages, styles, frontend logic
-   └─ split_meshes/grouped_gripper/ Web gripper meshes
+   └─ mesh-bundle.js                Compressed visual geometry
 ```
 
 ## Simulation Modes
@@ -157,13 +172,23 @@ The installer is idempotent: existing components are preserved and the web `.env
 ./setup.sh --check
 ```
 
-Unified launch entry:
+### Start DM hardware and web together
+
+On cold start, DM validates joint feedback, enables the drives and holds the post-enable measurements. There is no startup collision precheck. Verify physical clearance before startup. The SDK keeps its runtime position feedback and path collision checks. A runtime fault can disable the drives.
+
+`DM_HOLD_ONLY` means a reading is within feedback tolerance but outside the command range. The arm holds the measured pose and rejects motion, homing and gravity-mode requests. Support and disable the arm, verify the pose and calibration, then re-enable within the command range.
 
 ```bash
-# Verify device node and set permissions before launch
-ls /dev/ttyACM*
-sudo chmod 666 /dev/ttyACM*
+cd ~/ReBot_Arm_DigitalTwin_DM
+./rebotarm start all
 ```
+
+The driver automatically enables the motors. The SDK may return home on normal shutdown. Keep the workspace clear and check read/write access to `/dev/ttyACM0`. The launcher checks that the MotorBridge Python package and native ABI are both 0.6.1. The combined command starts the web console and bridge on loopback by default. Open the [DM console](http://127.0.0.1:3001) and connect to `ws://127.0.0.1:9090`.
+
+The command reuses an existing DM controller for this workspace and serial port, DM web server or rosbridge. Ctrl+C stops only processes started by this invocation. Use `SERIAL_CHANNEL=/dev/ttyACM1 ./rebotarm start all` to select another device.
+
+To launch individual components separately, use the following commands.
+
 ```bash
 ./rebotarm start web   # rosbridge + web
 ./rebotarm start dm    # DM real robot (separate terminal)
@@ -191,7 +216,6 @@ Verify: `ros2 topic echo /rebotarm/joint_states --once` should return non-zero a
 ```bash
 # Verify device node and set permissions
 ls /dev/ttyACM0    # default is ACM0
-sudo chmod 666 /dev/ttyACM0
 
 # Launch real-robot driver
 ros2 launch rebotarm_bringup bringup.launch.py channel:=/dev/ttyACM0
@@ -237,7 +261,7 @@ A "中/EN" toggle at the top of the panel switches between Chinese and English. 
 1. Check "Allow web to send control to real robot" (a confirmation dialog appears when connecting to the real controller)
 2. Click the "Enable" button
 
-After both steps, drag the joint sliders or click the gripper button to control the real robot.
+Use the joint sliders once the arm is enabled. For hand guiding, select “Start Comp.” and wait for “Running”. To resume slider control, select “Stop Comp.” and wait for “Not running”. If a self-collision warning appears, stop dragging in that direction.
 
 ### 4. Real2Sim Sync
 
@@ -412,7 +436,8 @@ Confirm the two-step unlock:
 | --- | --- | --- |
 | SDK API incompatibility | Repo uses old API (`RobotArm`), DM SDK uses new API (`RebotArm`) | Rewrote `hardware_manager.py` in 21 places |
 | rosbridge missing deps | Venv isolated system packages | Enabled `include-system-site-packages` |
-| Joint slider cannot control real robot | pos_vel loop overwrites single-joint commands | |
+| Joint sliders have no effect | SDK overwrites direct joint targets on each tick | Update the position reference in the SDK loop with speed and collision checks |
+| Gravity compensation fails to start | Mode switch used obsolete SDK fields | Check feedback before switching and attempt to restore measured position hold on failure |
 | Gravity compensation stop exception | `self._arm.mode_pos_vel()` should be `self._arm.arm.mode_pos_vel()` | Fixed call path |
 
 ## Documentation

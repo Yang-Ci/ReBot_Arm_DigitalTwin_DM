@@ -13,6 +13,7 @@ usage() {
 Usage:
   ./rebotarm doctor
   ./rebotarm status
+  ./rebotarm start all [launch arguments...]  # DM hardware + rosbridge + web
   ./rebotarm start dm [launch arguments...]
   ./rebotarm start web
   ./rebotarm start sim
@@ -35,13 +36,13 @@ doctor() {
 
 status() {
   printf '%s\n' '[managed processes]'
-  if [[ -f "${PID_FILE}" ]]; then
+  local file
+  for file in "$PID_FILE" "$RUNTIME_DIR/dm.pids"; do
+    [[ -s "$file" ]] || continue
     while read -r pid name; do
       if kill -0 "${pid}" 2>/dev/null; then printf 'RUNNING pid=%s %s\n' "${pid}" "${name}"; else printf 'STOPPED pid=%s %s\n' "${pid}" "${name}"; fi
-    done <"${PID_FILE}"
-  else
-    printf 'none\n'
-  fi
+    done <"$file"
+  done
   printf '%s\n' '[ports]'
   ss -ltnp 2>/dev/null | grep -E ':3001|:9090|:8081|:8082' || true
   printf '%s\n' '[serial]'
@@ -53,8 +54,52 @@ status() {
   fi
 }
 
+check_dm() {
+  local mode="$1" channel="${SERIAL_CHANNEL:-/dev/ttyACM0}" nodes owner="" arg
+  shift
+  for arg in "$@"; do
+    if [[ "$arg" == channel:=* ]]; then channel="${arg#channel:=}"; fi
+  done
+  /usr/bin/python3 - <<'PY'
+import motorbridge as mb
+version = getattr(mb, '__version__', 'unknown')
+native = mb.abi_version()
+if (version, native) != ('0.6.1', '0.6.1') or not hasattr(mb.Motor, 'get_state_snapshot'):
+    raise SystemExit(f"DM requires motorbridge 0.6.1 (Python {version}, ABI {native}). Run ./setup.sh.")
+print(f"DM motorbridge {version} (ABI {native})")
+PY
+  if [[ "$channel" == /dev/* ]]; then
+    if [[ ! -c "$channel" || ! -r "$channel" || ! -w "$channel" ]]; then
+      echo "DM serial device unavailable or inaccessible: $channel" >&2
+      return 1
+    fi
+    if command -v fuser >/dev/null; then
+      owner="$(fuser "$channel" 2>/dev/null || true)"
+      owner="${owner//[[:space:]]/}"
+    fi
+  fi
+  nodes="$(ros2 node list --no-daemon --spin-time 1)"
+  if grep -Eq '/fake_rebotarm_driver$' <<<"$nodes"; then
+    echo "Fake driver is running. Stop simulation before starting DM." >&2
+    return 1
+  fi
+  if [[ -n "$owner" ]] || grep -Eq '/reBotArmController$' <<<"$nodes"; then
+    # Reuse only our own driver, on the requested serial device and ROS graph.
+    if [[ "$mode" == all && "$owner" =~ ^[0-9]+$ ]] &&
+       grep -Fxq /reBotArmController <<<"$nodes" &&
+       grep -Fzxq "$WS_DIR/install/rebotarmcontroller/lib/rebotarmcontroller/reBotArmController" "/proc/$owner/cmdline"; then
+      reuse_dm=1
+      echo "Reusing DM controller (PID $owner, $channel). Launch arguments apply only to a new controller."
+      return 0
+    fi
+    echo "DM controller or $channel already in use. Refusing to open the device twice." >&2
+    return 1
+  fi
+}
+
 run_dm() {
   load_ros
+  check_dm dm "$@"
   exec ros2 launch rebotarm_bringup bringup.launch.py channel:="${SERIAL_CHANNEL:-/dev/ttyACM0}" "$@"
 }
 
@@ -63,48 +108,116 @@ run_sim() {
   exec "${WS_DIR}/scripts/start_rebot_mujoco_all.sh" "$@"
 }
 
+listener() {
+  ss -H -ltnp "sport = :$1"
+}
+
+wait_listener() {
+  local port="$1" pid="$2" i
+  for ((i=0; i<100; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    if [[ -n "$(listener "$port")" ]]; then return 0; fi
+    sleep 0.1
+  done
+  echo "Service failed to listen on port $port" >&2
+  return 1
+}
+
+stop_children() {
+  trap - EXIT INT TERM
+  local pid
+  for pid in "${PIDS[@]}"; do kill -INT "$pid" 2>/dev/null || true; done
+  for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+  if (("${#PIDS[@]}")); then : >"$PID_FILE"; fi
+}
+
+start_child() {
+  local name="$1"
+  shift
+  # Background jobs otherwise inherit SIGINT ignored from non-interactive bash.
+  env --default-signal=INT "$@" &
+  local pid=$!
+  PIDS+=("$pid")
+  printf '%s %s\n' "$pid" "$name" >>"$PID_FILE"
+}
+
 run_web() {
+  local mode="$1" port="${PORT:-3001}" bridge="${ROSBRIDGE_PORT:-9090}"
+  local address="${ROSBRIDGE_ADDRESS:-0.0.0.0}" web_info bridge_info reuse_dm=0
+  shift
   load_ros
-  mkdir -p "${RUNTIME_DIR}"
-  : >"${PID_FILE}"
-  PIDS=()
-  stop_children() {
-    for pid in "${PIDS[@]:-}"; do kill -INT "${pid}" 2>/dev/null || true; done
-    wait "${PIDS[@]:-}" 2>/dev/null || true
-    : >"${PID_FILE}"
-  }
-  trap 'stop_children' EXIT INT TERM
-  local rosbridge_port="${ROSBRIDGE_PORT:-9090}"
-  if ss -ltn "sport = :${rosbridge_port}" 2>/dev/null | grep -q LISTEN; then
-    local pid
-    pid="$(ss -ltnp "sport = :${rosbridge_port}" 2>/dev/null | grep -oP 'pid=\K[0-9]+' | head -1)"
-    if [[ -n "${pid}" ]] && ps -p "${pid}" -o args= 2>/dev/null | grep -q 'rosbridge_websocket'; then
-      printf 'ROS WebSocket: ws://localhost:%s (reuse existing rosbridge, pid=%s)\n' "${rosbridge_port}" "${pid}"
-    else
-      printf 'ERROR: port %s is occupied by another process (pid=%s). Stop it or set ROSBRIDGE_PORT to continue.\n' \
-        "${rosbridge_port}" "${pid:-unknown}" >&2
-      exit 1
-    fi
-  else
-    ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:="${rosbridge_port}" address:="${ROSBRIDGE_ADDRESS:-0.0.0.0}" &
-    PIDS+=("$!"); printf '%s %s\n' "$!" rosbridge >>"${PID_FILE}"
-    printf 'ROS WebSocket: ws://localhost:%s (started by this command)\n' "${rosbridge_port}"
+  if [[ "$mode" == all ]]; then
+    check_dm all "$@"
+    address="${ROSBRIDGE_ADDRESS:-127.0.0.1}"
+    export REBOTARM_WEB_HOST="${REBOTARM_WEB_HOST:-127.0.0.1}"
   fi
-  (cd "${WEB_DIR}" && exec node server.js) &
-  PIDS+=("$!"); printf '%s %s\n' "$!" web-server >>"${PID_FILE}"
-  printf 'Web: http://localhost:3001\nCtrl+C stops processes started by this command.\n'
-  wait -n "${PIDS[@]}"
+
+  web_info="$(listener "$port")"
+  bridge_info="$(listener "$bridge")"
+  if [[ -n "$web_info" ]]; then
+    if [[ ! "$web_info" =~ pid=([0-9]+) ]] ||
+       [[ "$(readlink "/proc/${BASH_REMATCH[1]}/cwd")" != "$WEB_DIR" ]] ||
+       ! ps -p "${BASH_REMATCH[1]}" -o args= | grep -q 'server\.js'; then
+      echo "Port $port is occupied by another service." >&2
+      return 1
+    fi
+    echo "Reusing existing DM web server on $port"
+  fi
+  if [[ -n "$bridge_info" ]]; then
+    if [[ ! "$bridge_info" =~ pid=([0-9]+) ]] ||
+       ! ps -p "${BASH_REMATCH[1]}" -o args= | grep -q 'rosbridge_websocket'; then
+      echo "Port $bridge is occupied by another service." >&2
+      return 1
+    fi
+    echo "Reusing existing rosbridge on $bridge"
+  fi
+
+  mkdir -p "$RUNTIME_DIR"
+  PIDS=()
+  # Keep the ownership records for a separately started web session intact.
+  if [[ "$mode" == all ]]; then PID_FILE="${RUNTIME_DIR}/dm.pids"; fi
+  if [[ -n "$web_info" && -n "$bridge_info" ]] && [[ "$mode" == web || "$reuse_dm" == 1 ]]; then
+    printf 'Web: http://127.0.0.1:%s   ROS: ws://127.0.0.1:%s\n' "$port" "$bridge"
+    return 0
+  fi
+  : >"$PID_FILE"
+  trap stop_children EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ -z "$web_info" ]]; then
+    pushd "$WEB_DIR" >/dev/null
+    start_child web-server node server.js
+    popd >/dev/null
+    wait_listener "$port" "${PIDS[-1]}"
+  fi
+  if [[ -z "$bridge_info" ]]; then
+    start_child rosbridge ros2 launch rosbridge_server rosbridge_websocket_launch.xml \
+      port:="$bridge" address:="$address"
+    wait_listener "$bridge" "${PIDS[-1]}"
+  fi
+  printf 'Web: http://127.0.0.1:%s   ROS: ws://127.0.0.1:%s\n' "$port" "$bridge"
+  if [[ "$mode" == all && "$reuse_dm" == 0 ]]; then
+    echo "Starting DM hardware with automatic motor enable. Ctrl+C stops this session."
+    start_child dm ros2 launch rebotarm_bringup bringup.launch.py \
+      channel:="${SERIAL_CHANNEL:-/dev/ttyACM0}" "$@"
+    # A web server exit must not trigger an automatic hardware shutdown.
+    wait "${PIDS[-1]}"
+  elif (("${#PIDS[@]}")); then
+    wait -n "${PIDS[@]}"
+  fi
 }
 
 stop_managed() {
-  [[ -f "${PID_FILE}" ]] || { echo 'No managed background processes.'; return; }
-  while read -r pid name; do
-    if [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; then
-      echo "Stopping ${name} (pid ${pid})"
-      kill -INT "${pid}" 2>/dev/null || true
-    fi
-  done <"${PID_FILE}"
-  : >"${PID_FILE}"
+  local file pid name
+  for file in "$RUNTIME_DIR/dm.pids" "$PID_FILE"; do
+    [[ -s "$file" ]] || continue
+    while read -r pid name; do
+      if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "Stopping $name (pid $pid)"
+        kill -INT "$pid" 2>/dev/null || true
+      fi
+    done <"$file"
+  done
 }
 
 case "${1:-}" in
@@ -116,7 +229,7 @@ case "${1:-}" in
     shift 2 || true
     case "${mode}" in
       dm) run_dm "$@" ;;
-      web) run_web "$@" ;;
+      web|all) run_web "$mode" "$@" ;;
       sim) run_sim "$@" ;;
       *) usage; exit 2 ;;
     esac

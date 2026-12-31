@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rebotarm_msgs.msg import ArmStatus, JointMotorState
 from sensor_msgs.msg import JointState
@@ -54,9 +56,16 @@ class JointStatePublisher:
             self.publish,
             callback_group=node.reentrant_group,
         )
+        # A browser connecting after startup may miss the latched frame via
+        # rosbridge. Also report asynchronous servo/temperature failures.
+        self._status_timer = node.create_timer(
+            0.5, self.publish_status, callback_group=node.reentrant_group
+        )
         self.publish_status()
 
     def publish(self) -> None:
+        if self._node.startup_error:
+            return  # Never publish fabricated zero angles while disconnected.
         try:
             pos, vel, effort = self._hardware.get_joint_state()
         except Exception as exc:
@@ -104,6 +113,21 @@ class JointStatePublisher:
     def publish_status(self) -> None:
         msg = ArmStatus()
         msg.header.stamp = self._node.get_clock().now().to_msg()
+        if self._node.startup_error:
+            msg.mode = "disconnected"
+            msg.state_machine = "WAITING_FOR_ENABLE"
+            msg.joint_names = self._hardware.joint_names
+            msg.error_codes = [self._node.startup_error]
+            self._status_publisher.publish(msg)
+            return
+        report = self._hardware.next_gravity_report()
+        if report:
+            phase, elapsed, peak, delta = report
+            peak_deg = ", ".join(f"{math.degrees(v):+.3f}" for v in peak)
+            end_deg = ", ".join(f"{math.degrees(v):+.3f}" for v in delta)
+            self._node.get_logger().info(
+                f"gravity {phase} {elapsed*1000:.0f} ms, peak deg=[{peak_deg}], end deg=[{end_deg}]"
+            )
         msg.mode = self._hardware.mode
         msg.enabled = self._hardware.enabled
         msg.control_loop_active = self._hardware.control_loop_active

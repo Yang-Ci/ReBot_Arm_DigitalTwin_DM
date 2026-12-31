@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections import deque
 import threading
+from tempfile import NamedTemporaryFile
 import time
 import sys
 from pathlib import Path
@@ -29,6 +31,10 @@ _GC_DEFAULT_TORQUE_LIMIT = 0.0
 _GC_DEFAULT_TRANSITION_DURATION = 0.5
 
 
+class PoseRejected(RuntimeError):
+    """The SDK rejected the measured feedback during takeover."""
+
+
 class HardwareManager:
     """Owns the single RobotArm instance used by the ROS driver."""
 
@@ -47,21 +53,34 @@ class HardwareManager:
         self._sdk_root = self._ensure_rebot_sdk_in_syspath()
 
         from reBotArm_control_py.actuator import RebotArm
-        from reBotArm_control_py.controllers import RebotArmEndPose
+        from reBotArm_control_py.actuator.rebotarm import FEEDBACK_TIMEOUT_S
+        from .dm_position import DmPositionController
         from reBotArm_control_py.kinematics import load_robot_model
         from reBotArm_control_py.dynamics import compute_generalized_gravity
 
+        self._feedback_timeout = FEEDBACK_TIMEOUT_S
         requested_cfg_path = Path(arm_cfg).expanduser() if arm_cfg else None
-        cfg_path = self._resolve_hw_cfg(
+        model_config = self._resolve_hw_cfg(
             requested_cfg_path if requested_cfg_path else self.default_arm_cfg(),
             channel,
         )
-        self._arm = RebotArm(hw_yaml=str(cfg_path))
-        self._gc_model = load_robot_model()
+        # The SDK otherwise defaults to the URDF in its own checkout, which
+        # can differ from the ROS description used by RViz, MoveIt and Web.
+        from .hardware_config import _sync_sdk_robot_model_config
+
+        urdf = model_config["urdf_path"]
+        _sync_sdk_robot_model_config(model_config)
+        # SDK construction reads YAML immediately. Keep test and real bus
+        # configurations separate even if their controllers start concurrently.
+        with NamedTemporaryFile(mode="w", suffix=".yaml", encoding="utf-8") as cfg:
+            yaml.safe_dump(model_config, cfg, sort_keys=False)
+            cfg.flush()
+            self._arm = RebotArm(hw_yaml=cfg.name)
+        self._gc_model = load_robot_model(str(urdf))
         self._gc_data = self._gc_model.createData()
         self._gc_compute_generalized_gravity = compute_generalized_gravity
         self._load_gravity_compensation_config(
-            cfg_path,
+            model_config,
             requested_cfg_path=requested_cfg_path,
         )
 
@@ -106,14 +125,20 @@ class HardwareManager:
             0.5,
         ))
 
-        self._endpos_ctrl = RebotArmEndPose(self._arm, arm_control_mode="posvel")
+        self._endpos_ctrl = DmPositionController(self._arm, arm_control_mode="posvel")
         # Wrapper manages gripper via its own safety loop; stop the SDK
         # control-loop callback from also sending gripper MIT commands.
         self._endpos_ctrl._has_gripper = False
         self._connected = False
         self._enabled = False
+        self.command_lock = threading.RLock()
         self._state_machine = "IDLE"
         self._error_codes: list[str] = []
+        self._gravity_lock = threading.RLock()
+        self._hold_sent = threading.Event()
+        self._gravity_window = None
+        self._gravity_reports = deque(maxlen=8)
+        self._mit_hold = False
         self._gravity_comp_active = False
         self._gravity_comp_q_target: np.ndarray | None = None
         self._gravity_comp_q_last: np.ndarray | None = None
@@ -158,7 +183,7 @@ class HardwareManager:
         )
 
     @staticmethod
-    def _resolve_hw_cfg(cfg_path: Path, channel: str) -> Path:
+    def _resolve_hw_cfg(cfg_path: Path, channel: str) -> dict:
         """Resolve hw config; fall back to SDK DM config for legacy
         (group-less) files, and optionally override the channel."""
         data = None
@@ -175,15 +200,17 @@ class HardwareManager:
                     with open(cfg_path, "r", encoding="utf-8") as f:
                         data = yaml.safe_load(f)
                     break
-        if not channel:
-            return cfg_path
-        data["channel"] = channel
-        tmp_dir = Path("/tmp") / "rebotarm_ros2"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = tmp_dir / "hw_channel_override.yaml"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f, sort_keys=False)
-        return tmp_path
+        from .hardware_config import _default_hardware_config_path
+
+        if not data or "groups" not in data:
+            raise FileNotFoundError("Missing SDK DM joint groups in config/rebotarm_dm.yaml")
+        if channel:
+            data["channel"] = channel
+        # RebotArmEndPose takes its geometry from the arm instance, not the
+        # global SDK cache. Both paths must resolve to the same DM description.
+        urdf = _default_hardware_config_path().parents[1] / "description/urdf/ReBot_Arm_DM.urdf"
+        data.update(urdf_path=str(urdf), end_effector_frame="end_link")
+        return data
 
     @staticmethod
     def _config_vector(value, size: int, label: str, default: float) -> np.ndarray:
@@ -211,12 +238,12 @@ class HardwareManager:
 
     def _load_gravity_compensation_config(
         self,
-        resolved_cfg_path: Path,
+        model_config: dict,
         *,
         requested_cfg_path: Path | None,
     ) -> None:
         """Load gravity settings, preferring the ROS-side config when present."""
-        gravity_config = self._read_gravity_config(resolved_cfg_path)
+        gravity_config = dict(model_config.get("gravity_compensation") or {})
         requested_config = self._read_gravity_config(requested_cfg_path)
         gravity_config.update(requested_config)
 
@@ -288,7 +315,7 @@ class HardwareManager:
 
     @property
     def enabled(self) -> bool:
-        return self._enabled
+        return self._enabled and not self._arm.temperature_stop_reason and not self._endpos_ctrl._fault
 
     @property
     def control_loop_active(self) -> bool:
@@ -304,34 +331,54 @@ class HardwareManager:
 
     @property
     def error_codes(self) -> list[str]:
-        return list(self._error_codes)
+        codes = list(self._error_codes)
+        ctrl = self._endpos_ctrl
+        for error in (ctrl.stream_error, ctrl._fault, self._arm.temperature_stop_reason,
+                      self._arm.control_loop_error):
+            if error:
+                codes.append(str(error))
+        return codes
 
     def set_state_machine(self, state: str) -> None:
-        if state not in ("IDLE", "TRAJ_RUNNING", "LOWLEVEL_STREAMING", "GRAVITY_COMP"):
+        if state not in ("IDLE", "TRAJ_RUNNING", "LOWLEVEL_STREAMING", "GRAVITY_COMP", "SAFE_HOMING"):
             raise ValueError(f"unsupported state machine value: {state}")
         self._state_machine = state
+
+    def begin_trajectory(self) -> None:
+        with self.command_lock:
+            if self.state_machine not in ("IDLE", "LOWLEVEL_STREAMING"):
+                raise RuntimeError(f"cannot start trajectory during {self.state_machine}")
+            self.set_state_machine("TRAJ_RUNNING")
+
+    def verify_home(self, tolerance: float = 0.03) -> None:
+        # Some SDK versions return normally on a home timeout.
+        measured = np.asarray(self._arm.arm.read_hold_positions(require_enabled=True))
+        if (measured.shape != (self._arm.arm.num_joints,) or not np.isfinite(measured).all()
+                or np.max(np.abs(measured)) > tolerance):
+            raise RuntimeError("safe_home not confirmed by joint feedback")
 
     def connect(self) -> None:
         if self._connected:
             return
+        self._endpos_ctrl._prepare_geometry()
         self._arm.connect()
         self._patch_arm_bus_lock()
-        self._arm.arm.mode_pos_vel()
-        self._arm.arm.enable()
-        self._enabled = True
-        self._start_pos_vel_loop()
+        self._start_pos_vel_loop(cold_start=True)
+        try:
+            self.init_gripper()
+        except Exception:
+            self._endpos_ctrl.end(home=False)
+            self._enabled = False
+            raise
         self._connected = True
-        self.init_gripper()
 
     def shutdown(self) -> None:
         if not self._connected:
             return
         try:
             self._stop_gripper_loop()
-            gravity_comp_active = self._gravity_comp_active
-            self.stop_gravity_compensation()
-            if gravity_comp_active:
-                self.ensure_pos_vel_control()
+            if self._gravity_comp_active or self._mit_hold:
+                self._return_to_position_control()
             if self._endpos_ctrl._running:
                 self._endpos_ctrl.end()
             else:
@@ -346,25 +393,32 @@ class HardwareManager:
         return pos[:n], vel[:n], torq[:n]
 
     def hold_current_position(self) -> np.ndarray:
-        q, _, _ = self.get_joint_state()
-        current = np.array(q, dtype=np.float64, copy=True)
-        self._endpos_ctrl._q_target[:] = current
-        return current
+        return self._endpos_ctrl.hold_measured()
 
     def enable(self) -> None:
         from motorbridge import Mode
 
-        self._arm.arm.enable()
+        if self._gravity_comp_active:
+            raise RuntimeError("Stop gravity compensation before enabling position control")
+        if self._mit_hold:
+            return  # The MIT writer already owns all six enabled drives.
+        if not self.control_loop_active and (self.mode == "pos_vel" or self._endpos_ctrl._fault
+                                             or not self._enabled):
+            self._start_pos_vel_loop()
+        else:
+            self._arm.arm.enable()
         if self._gripper_mot is not None:
             self._gripper_mot.ensure_mode(Mode.POS_VEL, 1000)
         self._enabled = True
-        if self.mode == "pos_vel" and not self.control_loop_active:
-            self._start_pos_vel_loop()
         self.set_state_machine("IDLE")
 
     def disable(self) -> None:
-        self.stop_gravity_compensation()
+        # Never switch or re-enable drives on the way to disable.
         self._stop_control_loop()
+        self._gravity_comp_active = self._mit_hold = False
+        self._clear_gravity_compensation_state(keep_fault=True)
+        with self._gripper_lock:
+            self._gripper_active = self._gripper_assist_active = False
         self._arm.arm.disable()
         self._enabled = False
         self.set_state_machine("IDLE")
@@ -373,7 +427,10 @@ class HardwareManager:
         mode = mode.strip().lower()
         if mode not in ("mit", "pos_vel", "vel"):
             raise ValueError(f"unsupported mode: {mode}")
-        self.stop_gravity_compensation()
+        if mode != "pos_vel":
+            self._endpos_ctrl.require_motion()
+        if self._gravity_comp_active or self._mit_hold:
+            self._return_to_position_control()
 
         if mode == self.mode:
             if mode == "pos_vel" and self._enabled:
@@ -388,15 +445,19 @@ class HardwareManager:
         if mode == "mit":
             ok = self._arm.arm.mode_mit()
         elif mode == "pos_vel":
-            ok = self._arm.arm.mode_pos_vel()
             if self._enabled:
                 self._start_pos_vel_loop()
+                ok = True
+            else:
+                ok = self._arm.arm.mode_pos_vel()
         else:
             ok = self._arm.arm.mode_vel()
         self.set_state_machine("IDLE")
         return bool(ok)
 
     def set_zero(self, joint_name: str = "") -> bool:
+        if self._gravity_comp_active or self._mit_hold:
+            self._return_to_position_control()
         self._stop_control_loop()
         if joint_name:
             mot = self._arm._motor_map.get(joint_name)
@@ -415,16 +476,21 @@ class HardwareManager:
         return bool(ok)
 
     def ensure_pos_vel_control(self) -> None:
-        if self.mode != "pos_vel":
-            self._stop_control_loop()
-            self._arm.arm.mode_pos_vel()
-        if not self._enabled:
-            self._arm.arm.enable()
-            self._enabled = True
-        if not self.control_loop_active:
-            self._start_pos_vel_loop()
-        else:
-            self.hold_current_position()
+        with self.command_lock:
+            if not self.enabled:
+                raise RuntimeError(self._endpos_ctrl._fault or self._arm.temperature_stop_reason
+                                   or "DM arm disabled; enable explicitly before motion")
+            if self._mit_hold:
+                self._return_to_position_control()
+            elif self.mode != "pos_vel":
+                if self._gravity_comp_active:
+                    raise RuntimeError("Stop gravity compensation before motion")
+                self._stop_control_loop()
+                self._start_pos_vel_loop()
+            elif not self.control_loop_active:
+                raise RuntimeError("DM position servo stopped; enable explicitly before motion")
+            else:
+                self.hold_current_position()
 
     def safe_home(self, max_vel: float = 0.5) -> None:
         """Home the arm joints while preserving the current gripper target.
@@ -432,8 +498,10 @@ class HardwareManager:
         The gripper has an independent control loop. Callers that want it
         closed must issue an explicit gripper command after the arm is home.
         """
+        self._endpos_ctrl.require_motion()
         self._endpos_ctrl.safe_home(max_vel=max_vel)
-        self.set_state_machine("IDLE")
+        if self.state_machine != "SAFE_HOMING":
+            self.set_state_machine("IDLE")
 
     def send_joint_motor_cmd(self, joint_name: str, cmd) -> None:
         if joint_name not in self._arm._motor_map:
@@ -450,21 +518,23 @@ class HardwareManager:
         tau = float(cmd.tau) if cmd.use_tau else 0.0
         vlim = float(cmd.vlim) if cmd.use_vlim else float(jc.vlim)
 
-        arm_joints = self._arm.arm.joint_names
-        if joint_name in arm_joints:
-            idx = arm_joints.index(joint_name)
-            self._endpos_ctrl._q_target[idx] = pos
-            if cmd.use_vlim:
-                if self._endpos_ctrl._vlim_override is None:
-                    self._endpos_ctrl._vlim_override = np.full(
-                        self._endpos_ctrl._n, float(jc.vlim), dtype=np.float64
-                    )
-                self._endpos_ctrl._vlim_override[idx] = vlim
+        if self._mit_hold:
+            if int(cmd.mode) != 1 or not cmd.use_pos or not np.isfinite(pos):
+                raise RuntimeError("MIT hold requires a finite position request")
+            self._return_to_position_control()
+        if int(cmd.mode) == 1:
+            if not self._enabled or self.mode != "pos_vel" or not self.control_loop_active:
+                raise RuntimeError("DM position control is inactive")
+            if not cmd.use_pos and state is None:
+                raise RuntimeError(f"{joint_name}: missing feedback")
+            idx = self.joint_names.index(joint_name)
+            self._endpos_ctrl.set_ros_target(pos, index=idx, speed=vlim)
+            self.set_state_machine("LOWLEVEL_STREAMING")
+            return
 
+        self._endpos_ctrl.require_motion()
         if int(cmd.mode) == 0:
             mot.send_mit(pos, vel, kp, kd, tau)
-        elif int(cmd.mode) == 1:
-            mot.send_pos_vel(pos, vlim)
         elif int(cmd.mode) == 2:
             if not hasattr(mot, "send_vel"):
                 raise RuntimeError(f"{joint_name} does not support send_vel")
@@ -473,90 +543,169 @@ class HardwareManager:
             raise ValueError(f"unsupported JointMotorCmd mode: {cmd.mode}")
         self.set_state_machine("LOWLEVEL_STREAMING")
 
-    def start_gravity_compensation(self) -> None:
+    def start_gravity_compensation(self) -> np.ndarray | None:
         if self._gravity_comp_active:
-            return
-        self.stop_gravity_compensation()
-        if not self._enabled:
-            self._arm.arm.enable()
-            self._enabled = True
-        self._stop_control_loop()
-        self._endpos_ctrl._stop_send.set()
-        self._endpos_ctrl._moving = False
-        q_hold = self._arm.arm.get_positions(request_feedback=True).copy()
-        self._gravity_comp_q_target = q_hold.copy()
-        self._gravity_comp_q_last = q_hold.copy()
-        self._gravity_comp_transition_q_hold = q_hold.copy()
-        self._gravity_comp_hold_kp = self._arm.arm._mit_kp.copy()
-        self._gravity_comp_hold_kd = self._arm.arm._mit_kd.copy()
-        self._gravity_comp_fault = ""
-        self._error_codes = [
-            code for code in self._error_codes if not code.startswith("GRAVITY_COMP_FAULT:")
-        ]
-
-        entered_mit = False
+            if not self.control_loop_active:
+                raise RuntimeError("gravity control loop stopped")
+            return None
+        if self._mit_hold:
+            return self._resume_guidance()
+        paused = False
         try:
-            initial_tau_g = self._gravity_torque(q_hold)
+            if not self._enabled or not self.control_loop_active or self.mode != "pos_vel":
+                raise RuntimeError("enable POS_VEL control before starting gravity compensation")
+            self._endpos_ctrl.require_motion()
+            if self._endpos_ctrl.is_moving():
+                raise RuntimeError("wait for the arm to finish moving")
+            group = self._arm.arm
+            # Validate the model and the measured position before releasing the
+            # current servo. Missing replies must never become zero setpoints.
+            q_hold = group.read_hold_positions(require_enabled=True)
+            self._gravity_torque(q_hold)
+            self._gravity_comp_hold_kp = group._mit_kp.copy()
+            self._gravity_comp_hold_kd = group._mit_kd.copy()
+            self._stop_control_loop()
+            paused = True
+            # The running POS_VEL writer already produced coherent feedback.
+            # Do not spend six sequential status round trips with it paused.
+            q_hold, _ = group.read_motion_feedback(max_age=self._feedback_timeout)
+            q_hold = self._endpos_ctrl._takeover_measurement(q_hold).copy()
+            self._gravity_comp_q_target = q_hold.copy()
+            self._gravity_comp_q_last = q_hold.copy()
+            self._gravity_comp_transition_q_hold = q_hold.copy()
+            self._watch_switch("enter MIT", q_hold)
             self._enter_gravity_compensation_mode(
-                q_hold,
-                initial_tau_g,
-                self._gravity_comp_hold_kp,
-                self._gravity_comp_hold_kd,
+                q_hold, self._gravity_torque(q_hold),
+                self._gravity_comp_hold_kp, self._gravity_comp_hold_kd,
             )
-            entered_mit = True
             self._gravity_comp_active = True
-            self._gravity_comp_transition_started_at = time.perf_counter()
-
-            # Validate one complete iteration before handing control to the
-            # background thread. Any model/configuration error is rolled back
-            # to POS_VEL instead of leaving the motors stranded in MIT mode.
+            # Keep the initial gravity-supported hold while J7 changes mode.
+            # Start the compliance ramp only after the periodic writer is live.
+            self._gravity_comp_transition_started_at = None
             self._gravity_comp_tick(self._arm, 1.0 / float(self._arm._rate))
-            self._arm.start_control_loop(
-                self._gravity_comp_tick_guarded,
-                rate=self._arm._rate,
-            )
-            # Hardware teaching should include the gripper.  Start the
-            # conservative low-resistance assist by default so the fingers are
-            # easier to position by hand while the six arm joints remain under
-            # gravity compensation.  Assist failures roll back through the
-            # startup exception path instead of leaving an ambiguous mode.
+            delta = self._gravity_comp_q_last - q_hold
+            self._arm.start_control_loop(self._gravity_comp_tick_guarded, rate=self._arm._rate)
             self.start_gripper_assist()
+            if not self._gravity_comp_active or not self.control_loop_active:
+                raise RuntimeError(self._gravity_comp_fault or "Gravity writer stopped")
+            self._gravity_comp_transition_started_at = time.perf_counter()
+            self._gravity_comp_fault = ""
+            self._error_codes = [
+                code for code in self._error_codes if not code.startswith("GRAVITY_COMP_FAULT:")
+            ]
             self.set_state_machine("GRAVITY_COMP")
+            return delta
         except Exception as exc:
-            self._gravity_comp_fault = f"{type(exc).__name__}: {exc}"
             self._gravity_comp_active = False
+            if paused and self.control_loop_active:
+                self._stop_control_loop()
+            self._gravity_comp_fault = f"{type(exc).__name__}: {exc}"
             self._clear_gravity_compensation_state(keep_fault=True)
-            if self._enabled:
-                if entered_mit:
-                    self._arm.arm.mode_pos_vel()
-                self._start_pos_vel_loop(target=q_hold)
-            self.set_state_machine("IDLE")
-            raise RuntimeError(
-                f"gravity compensation startup failed; restored POS_VEL: {exc}"
-            ) from exc
+            if paused:
+                # A mode change may have failed part way through the six axes.
+                # Restart the SDK servo from new measurements, never an old goal.
+                self.set_state_machine("IDLE")
+                try:
+                    self._restore_position_control()
+                except Exception as recovery:
+                    self._gravity_comp_fault += f"; recovery failed: {recovery}"
+                else:
+                    self._gravity_comp_fault += "; restored POS_VEL"
+            self._error_codes = [f"GRAVITY_COMP_FAULT: {self._gravity_comp_fault}"]
+            raise RuntimeError(self._gravity_comp_fault) from exc
 
-    def stop_gravity_compensation(self) -> None:
-        if not self._gravity_comp_active:
-            self.hold_gripper_current()
-            return
-        hold_target = (
-            self._gravity_comp_q_last.copy()
-            if self._gravity_comp_q_last is not None
-            else None
-        )
-        self._arm.stop_control_loop()
-        self._gravity_comp_active = False
-        self._clear_gravity_compensation_state()
-        self._error_codes = [
-            code for code in self._error_codes if not code.startswith("GRAVITY_COMP_FAULT:")
-        ]
+    def _restore_position_control(self) -> None:
+        if self._arm.temperature_stop_reason:
+            raise RuntimeError(self._arm.temperature_stop_reason)
         if self._enabled:
-            self._arm.arm.mode_pos_vel()
-            self._start_pos_vel_loop(target=hold_target)
-        # Capture the hand-adjusted gripper position before re-enabling its
-        # position loop.  This prevents a jump back to the pre-teach target.
+            if self.mode == "mit":
+                self._endpos_ctrl.resume_from_gravity(self._gravity_torque)
+            else:
+                self._start_pos_vel_loop()
         self.hold_gripper_current()
+
+    def stop_gravity_compensation(self) -> np.ndarray | None:
+        if not self._gravity_comp_active:
+            if self._mit_hold and self.state_machine == "GRAVITY_COMP":
+                # A previous stop may still owe a writer or gripper confirmation.
+                self._confirm_gravity_stop()
+                return None
+            if self.enabled and self._gripper_assist_active:
+                self.hold_gripper_current()
+            return None
+        # Keep a single MIT writer alive. A stop latches the last measured
+        # posture, not the original entry position or a stale slider target.
+        with self._gravity_lock:
+            if not self._gravity_comp_active or not self.control_loop_active:
+                raise RuntimeError("Gravity writer stopped before hold")
+            q = self._read_gravity_comp_positions()
+            self._endpos_ctrl.begin_mit_hold(q)
+            self._gravity_comp_transition_q_hold = q.copy()
+            self._gravity_comp_q_target = q.copy()
+            self._gravity_comp_transition_started_at = None
+            self._watch_switch("hold", q)
+            self._hold_sent.clear()
+            self._mit_hold = True
+            self._gravity_comp_active = False
+        self._confirm_gravity_stop()
+        return self._gravity_comp_q_last - q
+
+    def _confirm_gravity_stop(self) -> None:
+        # The gripper shares the serial link. Let the writer confirm a full
+        # hold packet before a gripper mode acknowledgement can block it.
+        if not self._hold_sent.wait(self._feedback_timeout) or not self._mit_hold:
+            raise RuntimeError(self._gravity_comp_fault or "MIT hold was not confirmed")
+        self.hold_gripper_current()
+        if not self._mit_hold or not self.enabled or not self.control_loop_active:
+            raise RuntimeError(self._gravity_comp_fault or "MIT hold interrupted during gravity stop")
         self.set_state_machine("IDLE")
+
+    def _resume_guidance(self) -> np.ndarray:
+        # J7 can take time to reconfigure. Keep the six-axis hold throughout.
+        if not self.enabled or not self.control_loop_active or self.mode != "mit":
+            raise RuntimeError("MIT hold is not running")
+        before = self._gravity_comp_q_last.copy()
+        self.start_gripper_assist()
+        with self._gravity_lock:
+            if not self._mit_hold or not self.control_loop_active:
+                raise RuntimeError("MIT hold stopped before gravity restart")
+            # Keep the existing hold target for the first frame. Only fade
+            # stiffness and damping; do not switch or re-enable any arm joint.
+            self._watch_switch("resume MIT", before)
+            self._gravity_comp_transition_started_at = time.perf_counter()
+            self._gravity_comp_active = True
+            self._mit_hold = False
+            self.set_state_machine("GRAVITY_COMP")
+            return self._gravity_comp_q_last - before
+
+    def _return_to_position_control(self) -> None:
+        if not (self._mit_hold or self._gravity_comp_active):
+            return
+        try:
+            # A gravity tick owns this lock through its last send_mit. Finish
+            # that write before SDK cancellation and make later ticks no-ops.
+            # Release the lock before joining a possibly waiting callback.
+            with self._gravity_lock:
+                self._mit_hold = self._gravity_comp_active = False
+            self._stop_control_loop()
+            if not self.enabled:
+                raise RuntimeError(self._endpos_ctrl._fault or self._gravity_comp_fault
+                                   or "Drive disabled during takeover")
+            self._endpos_ctrl.resume_from_gravity(self._gravity_torque)
+        except Exception as exc:
+            self._enabled = False
+            with self._gripper_lock:
+                self._gripper_assist_active = self._gripper_active = False
+                self._gripper_assist_velocity = 0.0
+            self._gravity_comp_fault = f"POS_VEL takeover failed: {exc}"
+            self._error_codes = [f"GRAVITY_COMP_FAULT: {self._gravity_comp_fault}"]
+            raise
+        finally:
+            self._mit_hold = self._gravity_comp_active = False
+            self._clear_gravity_compensation_state(keep_fault=True)
+            if self.state_machine == "GRAVITY_COMP":
+                self.set_state_machine("IDLE")
+        self.hold_gripper_current()
 
     def _clear_gravity_compensation_state(self, *, keep_fault: bool = False) -> None:
         self._gravity_comp_q_target = None
@@ -569,34 +718,23 @@ class HardwareManager:
             self._gravity_comp_fault = ""
 
     def gravity_compensation_active(self) -> bool:
-        return self._gravity_comp_active
+        return self._gravity_comp_active and self.control_loop_active and not self._arm.temperature_stop_reason
 
     def gravity_compensation_target(self) -> np.ndarray | None:
-        if self._gravity_comp_q_target is None:
+        if not self.gravity_compensation_active() or self._gravity_comp_q_target is None:
             return None
         return self._gravity_comp_q_target.copy()
 
     def gravity_compensation_fault(self) -> str:
+        if self._gravity_comp_active and not self.control_loop_active:
+            return str(self._arm.temperature_stop_reason or self._arm.control_loop_error
+                       or "gravity control loop stopped")
         return self._gravity_comp_fault
 
-    @staticmethod
-    def _angles_near_reference(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
-        delta = values - reference
-        delta = (delta + np.pi) % (2.0 * np.pi) - np.pi
-        return reference + delta
-
-    def _read_gravity_comp_positions(
-        self,
-        *,
-        request: bool = False,
-        reference: np.ndarray | None = None,
-    ) -> np.ndarray:
-        q = self._arm.arm.get_positions(request_feedback=request)
-        ref = reference if reference is not None else self._gravity_comp_q_last
-        if ref is not None:
-            q = self._angles_near_reference(q, ref)
-        self._gravity_comp_q_last = np.array(q, dtype=np.float64, copy=True)
-        return self._gravity_comp_q_last.copy()
+    def _read_gravity_comp_positions(self) -> np.ndarray:
+        q, _ = self._arm.arm.read_motion_feedback(max_age=self._feedback_timeout)
+        self._gravity_comp_q_last = q.copy()
+        return q
 
     def _gravity_torque(self, q: np.ndarray) -> np.ndarray:
         from reBotArm_control_py.kinematics import pad_q_for_model
@@ -614,6 +752,8 @@ class HardwareManager:
             * self._gc_tau_scale
         )
         limits = np.where(self._gc_torque_limit > 0.0, self._gc_torque_limit, np.inf)
+        if tau_motor.shape != q.shape or not np.isfinite(tau_motor).all():
+            raise ValueError("invalid gravity torque")
         return np.clip(tau_motor, -limits, limits)
 
     def _enter_gravity_compensation_mode(
@@ -633,16 +773,26 @@ class HardwareManager:
         from motorbridge import Mode
 
         group = self._arm.arm
-        for index, joint_name in enumerate(group.joint_names):
-            motor = self._arm._motor_map[joint_name]
-            motor.ensure_mode(Mode.MIT, 1000)
-            motor.send_mit(
-                float(q_hold[index]),
-                0.0,
-                float(kp[index]),
-                float(kd[index]),
-                float(tau_g[index]),
-            )
+
+        def hold_axis(i):
+            motor = self._arm._motor_map[group.joint_names[i]]
+            motor.send_mit(float(q_hold[i]), 0.0, float(kp[i]), float(kd[i]), float(tau_g[i]))
+
+        last_refresh = time.perf_counter()
+        for index, joint in enumerate(group._jcfgs):
+            motor = self._arm._motor_map[joint.name]
+            bus = self._arm._ctrl_map[joint.vendor]
+            with group._command(), bus._bus_lock:
+                motor.ensure_mode(Mode.MIT, 1000)
+                hold_axis(index)
+                # A mode acknowledgement can cost multiple servo cycles.
+                # Keep earlier axes fed while later drives are switching.
+                if time.perf_counter() - last_refresh >= 1.0 / self._arm._rate:
+                    for earlier in range(index):
+                        hold_axis(earlier)
+                    last_refresh = time.perf_counter()
+        # The first synchronous tick checks IDs, age, faults and enable state
+        # directly from the replies, without another six blocking requests.
         group._mode = "mit"
 
     def _gravity_transition_blend(self) -> float:
@@ -660,15 +810,36 @@ class HardwareManager:
         )
         return ratio * ratio * (3.0 - 2.0 * ratio)
 
+    def _watch_switch(self, phase, origin):
+        self._gravity_window = (phase, time.perf_counter(), origin.copy(), np.zeros_like(origin))
+
+    def _observe_switch(self, q):
+        if self._gravity_window is None:
+            return
+        phase, start, origin, peak = self._gravity_window
+        delta = q - origin
+        np.copyto(peak, delta, where=np.abs(delta) > np.abs(peak))
+        elapsed = time.perf_counter() - start
+        if elapsed >= .25:
+            self._gravity_reports.append((phase, elapsed, peak, delta))
+            self._gravity_window = None
+
+    def next_gravity_report(self):
+        # Keep formatting and ROS logging off the motor writer.
+        try:
+            return self._gravity_reports.popleft()
+        except IndexError:
+            return None
+
     def _gravity_comp_tick(self, arm, dt: float) -> None:
-        del dt
-        if not self._gravity_comp_active or self._gravity_comp_q_target is None:
+        if not (self._gravity_comp_active or self._mit_hold) or self._gravity_comp_q_target is None:
             return
 
         q = self._read_gravity_comp_positions()
+        if self._mit_hold:
+            self._endpos_ctrl.check_mit_hold(q, arm.arm.motion_feedback_velocity, dt)
         tau_g = self._gravity_torque(q)
-
-        blend = self._gravity_transition_blend()
+        blend = 0.0 if self._mit_hold else self._gravity_transition_blend()
         q_hold = self._gravity_comp_transition_q_hold
         hold_kp = self._gravity_comp_hold_kp
         hold_kd = self._gravity_comp_hold_kd
@@ -694,54 +865,52 @@ class HardwareManager:
             kp=kp,
             kd=kd,
             tau=tau_g,
+            strict=True,
         )
+        if self._mit_hold:
+            self._hold_sent.set()
+        self._observe_switch(q)
 
     def _gravity_comp_tick_guarded(self, arm, dt: float) -> None:
-        try:
-            self._gravity_comp_tick(arm, dt)
-        except Exception as exc:
-            fault = f"{type(exc).__name__}: {exc}"
+        with self._gravity_lock:
+            try:
+                self._gravity_comp_tick(arm, dt)
+                return
+            except Exception as exc:
+                if self._mit_hold:
+                    self._mit_hold = False
+                    self._enabled = False
+                    self._gravity_comp_fault = str(exc)
+                    self._endpos_ctrl._stop_fault(exc)
+                    return
+                if not self._gravity_comp_active:
+                    return
+                fault = f"{type(exc).__name__}: {exc}"
             self._gravity_comp_fault = fault
             self._error_codes = [f"GRAVITY_COMP_FAULT: {fault}"]
             self._gravity_comp_active = False
-            recovery_target = (
-                self._gravity_comp_q_last.copy()
-                if self._gravity_comp_q_last is not None
-                else None
-            )
-            # The SDK loop cannot join itself. Ask it to exit, then recover the
-            # motor mode from a separate thread after the callback returns.
-            arm._running = False
+            # Stop from the SDK callback without joining it. Recovery runs
+            # after the writer exits, serialized against other mode changes.
+            arm.stop_control_loop()
             threading.Thread(
                 target=self._recover_from_gravity_compensation_fault,
-                args=(recovery_target,),
                 name="rebotarm-gravity-recovery",
                 daemon=True,
             ).start()
 
-    def _recover_from_gravity_compensation_fault(
-        self,
-        target: np.ndarray | None,
-    ) -> None:
-        control_thread = getattr(self._arm, "_ctrl_thread", None)
-        if control_thread is not None and control_thread is not threading.current_thread():
-            control_thread.join(timeout=1.0)
-        self._clear_gravity_compensation_state(keep_fault=True)
-        try:
-            if self._enabled:
-                self._arm.arm.mode_pos_vel()
-                self._start_pos_vel_loop(target=target)
-        except Exception as exc:
-            self._gravity_comp_fault += (
-                f"; POS_VEL recovery failed: {type(exc).__name__}: {exc}"
-            )
-            self._error_codes = [f"GRAVITY_COMP_FAULT: {self._gravity_comp_fault}"]
-        finally:
+    def _recover_from_gravity_compensation_fault(self) -> None:
+        with self.command_lock:
+            if self.state_machine != "GRAVITY_COMP":
+                return
+            self._clear_gravity_compensation_state(keep_fault=True)
             try:
-                self.hold_gripper_current()
-            except Exception:
-                pass
-            self.set_state_machine("IDLE")
+                self._stop_control_loop()
+                self._restore_position_control()
+            except Exception as exc:
+                self._gravity_comp_fault += f"; POS_VEL recovery failed: {exc}"
+                self._error_codes = [f"GRAVITY_COMP_FAULT: {self._gravity_comp_fault}"]
+            finally:
+                self.set_state_machine("IDLE")
 
     def current_pose(self):
         from reBotArm_control_py.kinematics import compute_fk, pad_q_for_model
@@ -762,7 +931,7 @@ class HardwareManager:
         return codes
 
     def init_gripper(self, cfg_path: str = "") -> None:
-        from motorbridge import CallError, Mode
+        from motorbridge import Mode
 
         gripper_jc = next(
             (j for j in self._arm._all_joints if j.name == "gripper"), None
@@ -778,15 +947,13 @@ class HardwareManager:
         self._patch_controller_bus(self._gripper_ctrl)
         self._wrap_motor_bus(self._gripper_mot, self._gripper_ctrl._bus_lock)
 
-        try:
-            self._gripper_ctrl.enable_all()
-            time.sleep(0.3)
-        except CallError:
-            pass
         self._gripper_mot.ensure_mode(Mode.POS_VEL, 1000)
+        self._arm.gripper.enable(strict=True)
         self._start_gripper_loop()
 
     def set_gripper_target(self, position_m: float, max_effort: float = 0.0) -> None:
+        if self.state_machine == "SAFE_HOMING":
+            raise RuntimeError("gripper commands blocked during safe_home")
         if self._gripper_mot is None:
             raise RuntimeError("gripper is not initialized")
         if self._gripper_manual_free or self._gripper_assist_active:
@@ -946,6 +1113,8 @@ class HardwareManager:
         return direction * self._gripper_assist_torque * ramp
 
     def send_gripper_motor_cmd(self, cmd) -> None:
+        if self.state_machine == "SAFE_HOMING":
+            raise RuntimeError("gripper commands blocked during safe_home")
         if self._gripper_mot is None or self._gripper_cfg is None:
             raise RuntimeError("gripper is not initialized")
         state = self._gripper_mot.get_state()
@@ -989,12 +1158,11 @@ class HardwareManager:
         for ctrl in self._arm._ctrl_map.values():
             self._patch_controller_bus(ctrl)
 
-        if not hasattr(self._arm, "_bus_lock_patched"):
-            for jc in self._arm._all_joints:
-                mot = self._arm._motor_map[jc.name]
-                ctrl = self._arm._ctrl_map[jc.vendor]
-                self._wrap_motor_bus(mot, ctrl._bus_lock)
-            self._arm._bus_lock_patched = True
+        # A refused takeover closes the bus. Each retry gets new motor handles.
+        for jc in self._arm._all_joints:
+            mot = self._arm._motor_map[jc.name]
+            ctrl = self._arm._ctrl_map[jc.vendor]
+            self._wrap_motor_bus(mot, ctrl._bus_lock)
 
     @staticmethod
     def _patch_controller_bus(ctrl) -> None:
@@ -1043,19 +1211,22 @@ class HardwareManager:
                 wrapped._rebotarm_locked = True
                 setattr(mot, attr, wrapped)
 
-    def _start_pos_vel_loop(self, target: np.ndarray | None = None) -> None:
+    def _start_pos_vel_loop(self, *, cold_start: bool = False) -> None:
         if self.control_loop_active:
-            return
-        if target is None:
-            self.hold_current_position()
-        else:
-            self._endpos_ctrl._q_target[:] = np.array(target, dtype=np.float64)
-        self._arm.start_control_loop(self._endpos_ctrl._loop_cb)
-        self._endpos_ctrl._running = True
+            raise RuntimeError("another DM control loop is still running")
+        try:
+            if cold_start:
+                self._endpos_ctrl.start_measured_hold()
+            else:
+                # Re-enabling or returning from another mode is a runtime handoff.
+                self._endpos_ctrl.start()
+        except Exception:
+            self._enabled = False
+            raise
+        self._enabled = True
 
     def _stop_control_loop(self) -> None:
-        self._arm.stop_control_loop()
-        self._endpos_ctrl._running = False
+        self._endpos_ctrl.pause()
 
     def _gripper_tick(self) -> None:
         if self._gripper_mot is None or self._gripper_ctrl is None:
