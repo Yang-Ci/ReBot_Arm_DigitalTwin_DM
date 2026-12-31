@@ -47,6 +47,66 @@ def check_pose(page, model, pose):
     print(f'{pose}: TCP, grasp center, racks and pinion OK')
 
 
+def check_teaching(page):
+    """Use the actual record, export and replay buttons with ROS disconnected."""
+    page.evaluate("""() => {
+        window.chooseMode = mode => {
+            const select = document.querySelector('#teach-hardware-mode');
+            select.value = mode;
+            select.dispatchEvent(new Event('change'));
+        };
+        window.teachButton = id => document.querySelector('#teach-' + id).click();
+        reBotSim.onCommand(cmd => {
+            if (cmd.type === 'teaching-replay') window.replay = cmd;
+        });
+        chooseMode('endpoint');
+        teachButton('record');
+    }""")
+    marker = page.locator('#drag-marker .tcp-origin')
+    marker.wait_for(state='visible')
+    marker.hover()
+    start = page.evaluate('reBotSim.getAngles()')
+    rect = marker.bounding_box()
+    page.mouse.down()
+    page.mouse.move(rect['x'] + rect['width']/2 + 28, rect['y'] + rect['height']/2 - 18, steps=12)
+    page.mouse.up()
+    page.wait_for_function('a => Math.abs(reBotSim.getAngles().joint1 - a.joint1) > .001 || '
+                           'Math.abs(reBotSim.getAngles().joint3 - a.joint3) > .001', arg=start)
+    page.wait_for_function("!document.querySelector('#drag-marker').classList.contains('dragging')")
+    page.evaluate("teachButton('record')")
+    end = page.evaluate("reBotSim.getTeachingWaypoints()")
+    assert len(end) == 1 and end[0]['joints'] == page.evaluate('reBotSim.getAngles()')
+    with page.expect_download():
+        page.evaluate("teachButton('export')")
+    data = page.evaluate("JSON.parse(document.querySelector('#teach-export-text').value)")
+    assert data['mode'] == 'endpoint' and data['count'] == len(data['waypoints']) == 1
+    assert data['waypoints'][0]['positions'] == [end[0]['joints'][k] for k in data['joint_names']]
+    page.evaluate("""data => {
+        reBotSim.importTeachingText(JSON.stringify(data));
+        teachButton('replay');
+    }""", data)
+    assert page.evaluate("replay.mode === 'endpoint' && replay.waypoints.length === 1 && "
+                         "replay.waypoints[0].t === 3000")
+    page.evaluate("""() => {
+        reBotSim.stopMotion();
+        chooseMode('path');
+        teachButton('record');
+        reBotSim.setAngles({joint1: -.4}, {emit: false});
+    }""")
+    page.wait_for_function('reBotSim.getTeachingWaypoints().length >= 2')
+    page.evaluate("""() => {
+        reBotSim.setAngles({joint1: .2}, {emit: false});
+        teachButton('record');
+    }""")
+    path = page.evaluate('reBotSim.getTeachingWaypoints()')
+    assert len(path) >= 3
+    page.evaluate("chooseMode('endpoint')")
+    assert page.evaluate('reBotSim.getTeachingWaypoints()') == path[-1:]
+    page.evaluate("chooseMode('path')")
+    assert page.evaluate('reBotSim.getTeachingWaypoints()') == path
+    print('TCP drag, endpoint export/replay and full path selection OK')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=3001, help='Local DM web server port')
@@ -60,6 +120,7 @@ def main():
         page.wait_for_selector('#load-status.ready')
         for pose in POSES:
             check_pose(page, model, pose)
+        check_teaching(page)
         browser.close()
 
 

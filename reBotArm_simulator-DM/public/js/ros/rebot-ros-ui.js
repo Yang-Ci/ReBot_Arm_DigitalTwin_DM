@@ -30,6 +30,7 @@ const NS = 'rebotarm';
    blue: 0.390
  };
  const TEACH_ENDPOINT_DURATION_S = 3;
+ const ROS2_STATUS_SUCCEEDED = 4;
 const JOINT_NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'];
 const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
  const MOVE_TO_POSE_ACTION = `/${NS}/move_to_pose`;
@@ -295,6 +296,9 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     if (client.socket) client.socket.close();
  });
  els.teachHardwareRecord?.addEventListener('click', toggleHardwareTeaching);
+ window.addEventListener('rebot-hardware-teach-finish', () => {
+   if (hardwareTeachActive) void toggleHardwareTeaching();
+ });
  els.enable.addEventListener('click', () => guardedCall(() => client.enable(), t('msg.reqEnable')));
  els.disable.addEventListener('click', () => {
    homeGeneration++;
@@ -803,6 +807,20 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   function forwardSimCommand(command) {
+    if (command.type === 'zero-preset') {
+      if (!realDriver || !controlAllowed(false)) return;
+      command.claim();
+      if (trajectoryBusy) return warnTrajectoryBusy();
+      if (hardwareTeachActive || hardwareTeachBusy || (gravityCompensationActive && !gravityStopPending)) {
+        setMessage(t('msg.stopGravityForHome'));
+        return;
+      }
+      // Use the same checked return and measured completion as Safe Home.
+      // The straight joint interpolation of an ordinary preset can be blocked
+      // by contact near the folded pose.
+      void safeHomeFromPanel();
+      return;
+    }
     if (waitingForEnable || homeBusy || safeDisconnectBusy) return;
     if (gravityStopPending) {
       // Only a deliberate zero preset may wait for stop. Never replay stale
@@ -956,7 +974,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
       }));
     }
     const label = endpointOnly
-      ? t('msg.teachEndpointDone')
+      ? t('msg.teachEndpointMoving')
       : `${t('teach.replay')} (${waypoints.length} / ${recordedDuration.toFixed(1)}s)`;
     let success = false;
     let message = t('msg.teachReplayFail');
@@ -1349,14 +1367,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
   }
 
   function trajectoryResultSucceeded(result) {
-    if (result === true) return true;
-    if (!result) return false;
-    if (result.success === false || result.accepted === false) return false;
-    const status = Number(result.status);
-    if (Number.isFinite(status)) return status === 3;
-    const errorCode = Number(result.error_code);
-    if (Number.isFinite(errorCode)) return errorCode === 0;
-    return true;
+    return Boolean(result) && !rosResultFailed(result);
   }
 
   function trajectoryFailureDetail(result) {
@@ -1768,7 +1779,7 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     if (!result || typeof result !== 'object') return false;
     if (result.accepted === false || result.success === false) return true;
     const status = Number(result.status);
-    if (Number.isFinite(status) && status !== 3) return true;
+    if (Number.isFinite(status) && status !== ROS2_STATUS_SUCCEEDED) return true;
     const errorCode = Number(result.error_code);
     return Number.isFinite(errorCode) && errorCode !== 0;
   }

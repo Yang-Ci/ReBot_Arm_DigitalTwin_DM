@@ -83,7 +83,7 @@
       this._send({ op: 'unsubscribe', topic });
     }
 
-    callService(service, type, args) {
+    callService(service, type, args, timeoutSeconds) {
       const id = this._id('service');
       return new Promise((resolve, reject) => {
         if (!this.connected) {
@@ -102,6 +102,7 @@
           id,
           service,
           type,
+          ...(timeoutSeconds ? { timeout: timeoutSeconds } : {}),
           args: args || {}
         });
       });
@@ -116,7 +117,9 @@
     }
 
     safeHome() {
-      return this.callService(`/${this.namespace}/safe_home`, 'std_srvs/srv/Trigger', {});
+      // A checked return can exceed rosbridge's default 5 s. Leave the
+      // controller time to finish and verify the pose before the 30 s UI timer.
+      return this.callService(`/${this.namespace}/safe_home`, 'std_srvs/srv/Trigger', {}, 25);
     }
 
     startGravityCompensation() {

@@ -213,7 +213,16 @@
       button.type = 'button';
       button.dataset.preset = key;
       button.textContent = t(preset.label);
-      button.addEventListener('click', () => applyPreset(key));
+      button.addEventListener('click', () => {
+        // Only the explicit Zero button may request hardware homing. A demo
+        // sequence or saved pose containing six zeros is still a normal pose.
+        if (key === 'ready') {
+          let claimed = false;
+          emitCommand({ type: 'zero-preset', claim() { claimed = true; } });
+          if (claimed) return;
+        }
+        applyPreset(key);
+      });
       els.presets.appendChild(button);
     });
 
@@ -800,6 +809,14 @@
     if (els.planTrajectory) els.planTrajectory.addEventListener('click', generateTrajectory);
     if (els.toggleDrag) els.toggleDrag.addEventListener('click', toggleDragMode);
     if (els.teachRecord) els.teachRecord.addEventListener('click', toggleTeachingRecord);
+    els.teachHardwareMode?.addEventListener('change', () => {
+      if (teachingRecording || teachingPlayback) return;
+      // A full recording can also be replayed/exported as a single endpoint.
+      // Keep its original samples so switching back restores the entire path.
+      if (teachingWaypoints.length !== 1) teachingMode = selectedTeachingMode();
+      if (els.teachExportText) els.teachExportText.value = '';
+      updateTeachingStatus();
+    });
     if (els.teachReplay) els.teachReplay.addEventListener('click', replayTeaching);
     if (els.teachExport) els.teachExport.addEventListener('click', exportTeachingWaypoints);
     if (els.teachImport) els.teachImport.addEventListener('click', () => els.teachImportFile?.click());
@@ -1380,6 +1397,14 @@
 
   let hardwareTeachLastStatusAt = 0;
 
+  function selectedTeachingMode() {
+    return els.teachHardwareMode?.value === 'endpoint' ? 'endpoint' : 'path';
+  }
+
+  function selectedTeachingPoints() {
+    return teachingMode === 'endpoint' ? teachingWaypoints.slice(-1) : teachingWaypoints;
+  }
+
   function beginHardwareTeaching() {
     if (teachingPlayback) {
       updateTeachingStatus('回放中，请先停止或等待完成');
@@ -1390,9 +1415,7 @@
     gripperMotion = null;
     teachingRecording = true;
     teachingSource = 'hardware';
-    teachingMode = els.teachHardwareMode && els.teachHardwareMode.value === 'endpoint'
-      ? 'endpoint'
-      : 'path';
+    teachingMode = selectedTeachingMode();
     teachingWaypoints = [];
     hardwareTeachOriginNs = null;
     hardwareTeachFallbackStart = performance.now();
@@ -1502,7 +1525,7 @@
     } else {
       teachingWaypoints = [];
       teachingSource = 'web';
-      teachingMode = 'path';
+      teachingMode = selectedTeachingMode();
       hardwareTeachOriginNs = null;
       teachingStart = performance.now();
       teachingLastSample = 0;
@@ -1516,7 +1539,7 @@
   }
 
   function recordTeachingWaypoint(force) {
-    if (!teachingRecording || !robot) return;
+    if (!teachingRecording || teachingSource !== 'web' || !robot) return;
     const now = performance.now();
     if (!force && now - teachingLastSample < TEACH_SAMPLE_INTERVAL_MS) return;
 
@@ -1532,13 +1555,15 @@
 
     teachingLastSample = now;
     const ros = threeToRos(tcp);
-    teachingWaypoints.push({
-      t: Math.max(0, now - teachingStart),
+    const point = {
+      t: teachingMode === 'endpoint' ? 0 : Math.max(0, now - teachingStart),
       joints: { ...currentAngles },
       source: 'web',
       tcp: { x: tcp.x, y: tcp.y, z: tcp.z },
       tcp_ros: { x: ros.x, y: ros.y, z: ros.z }
-    });
+    };
+    if (teachingMode === 'endpoint') teachingWaypoints[0] = point;
+    else teachingWaypoints.push(point);
     updateTeachingStatus();
   }
 
@@ -1559,7 +1584,7 @@
     teachingRecording = false;
     stopPath();
     moveStart = 0;
-    const replayPoints = prepareTeachingReplay(teachingWaypoints);
+    const replayPoints = prepareTeachingReplay(selectedTeachingPoints());
     const playback = {
       points: replayPoints,
       index: 0,
@@ -1832,12 +1857,13 @@
       updateTeachingStatus('没有可导出的 waypoint');
       return;
     }
-    const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
+    const points = selectedTeachingPoints();
+    const raw = points.every((point) => point.raw || point.source === 'hardware');
     const jointNames = raw ? armNames : jointDefs.map((joint) => joint.name);
-    const firstStampNs = raw && teachingWaypoints[0].stamp
-      ? rosStampToNs(teachingWaypoints[0].stamp)
+    const firstStampNs = raw && points[0].stamp
+      ? rosStampToNs(points[0].stamp)
       : null;
-    const gripperRecorded = teachingWaypoints.some((point) =>
+    const gripperRecorded = points.some((point) =>
       Number.isFinite(Number(point.joints && point.joints.gripper))
     );
 
@@ -1845,14 +1871,14 @@
       format: raw ? 'rebotarm_dm_teach_v1' : 'rebotarm_ros_waypoints_v1',
       frame_id: 'base_link',
       joint_names: jointNames,
-      count: teachingWaypoints.length,
+      count: points.length,
       source: raw ? 'hardware' : 'web',
       sample: raw ? 'raw' : 'web',
       mode: teachingMode,
       ...(raw ? { gripper_recorded: gripperRecorded } : {}),
       ...(teachingMode === 'endpoint' ? { duration_sec: TEACH_ENDPOINT_DURATION_MS / 1000 } : {}),
-      waypoints: teachingWaypoints.map((point) => ({
-        time_from_start: waypointRosTime(point, firstStampNs),
+      waypoints: points.map((point) => ({
+        time_from_start: teachingMode === 'endpoint' ? { sec: 0, nanosec: 0 } : waypointRosTime(point, firstStampNs),
         positions: jointNames.map((name) => point.joints[name] ?? 0),
         ...(Number.isFinite(Number(point.joints.gripper))
           ? { gripper_position: Number(point.joints.gripper) }
@@ -1871,7 +1897,7 @@
       navigator.clipboard.writeText(text).catch(() => {});
     }
     downloadTeachJson(text);
-    updateTeachingStatus(t('sim.exported', { n: teachingWaypoints.length }));
+    updateTeachingStatus(t('sim.exported', { n: points.length }));
   }
 
   function waypointRosTime(point, firstStampNs) {
@@ -2072,13 +2098,13 @@
         : t('teach.hardwareRecord');
       els.teachHardwareRecord.classList.toggle('active', teachingRecording && teachingSource === 'hardware');
     }
-    if (els.teachHardwareMode) els.teachHardwareMode.disabled = teachingRecording;
+    if (els.teachHardwareMode) els.teachHardwareMode.disabled = teachingRecording || Boolean(teachingPlayback);
     if (!els.teachStatus) return;
     if (message) {
       els.teachStatus.textContent = message;
     } else if (teachingRecording) {
-      els.teachStatus.textContent = teachingSource === 'hardware' && teachingMode === 'endpoint'
-        ? t('sim.hardwareEndpointRecording')
+      els.teachStatus.textContent = teachingMode === 'endpoint'
+        ? t('sim.endpointRecording')
         : teachingSource === 'hardware'
         ? t('sim.hardwareRecording', {
           n: teachingWaypoints.length,
@@ -2090,8 +2116,8 @@
     } else if (teachingWaypoints.length) {
       const duration = teachingWaypoints[teachingWaypoints.length - 1].t / 1000;
       const raw = teachingWaypoints.every((point) => point.raw || point.source === 'hardware');
-      els.teachStatus.textContent = raw && teachingMode === 'endpoint'
-        ? t('sim.hardwareEndpointRecorded')
+      els.teachStatus.textContent = teachingMode === 'endpoint'
+        ? t('sim.endpointRecorded')
         : raw
         ? t('sim.hardwareRecorded', { n: teachingWaypoints.length, sec: duration.toFixed(3) })
         : t('sim.recorded', { n: teachingWaypoints.length, sec: duration.toFixed(1) });
@@ -2527,7 +2553,7 @@
       return jointDefs.map((joint) => ({ ...joint }));
     },
     getTeachingWaypoints() {
-      return teachingWaypoints.map((point) => ({
+      return selectedTeachingPoints().map((point) => ({
         ...point,
         joints: { ...point.joints },
         stamp: point.stamp ? { ...point.stamp } : null,
