@@ -107,13 +107,13 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
    teachHomeGripperMode: document.getElementById('teach-home-gripper-mode')
   };
 
- if (!window.ReBotRosClient || !els.connect) return;
+ if (!window.reBotRosClient || !els.connect) return;
 
   if (els.url && !els.url.value) {
     const saved = loadSavedUrl();
     if (saved) els.url.value = saved;
   }
-  const client = new window.ReBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
+  const client = new window.reBotRosClient({ namespace: NS, url: els.url ? els.url.value : '' });
  window.reBotRos = client;
 
   const damping = document.getElementById("ros-slider-damping");
@@ -1834,17 +1834,22 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
 
   function handleCameraImage(msg) {
     announceMujocoSync(t('reason.mujocoCamera'));
-    if (!els.cameraCanvas || !msg) return;
+    client.drawCameraImage(els.cameraCanvas, msg, setCameraStatus);
+    updateDiagnostics();
+  }
+
+  client.drawCameraImage = function (canvas, msg, report) {
+    if (!canvas || !msg) return;
     const width = Number(msg.width) || 0;
     const height = Number(msg.height) || 0;
     if (width <= 0 || height <= 0) {
-      setCameraStatus(t('st.cameraError'), 'error');
+      report(t('st.cameraError'), 'error');
       return;
     }
 
     const bytes = rosImageBytes(msg.data);
     if (!bytes) {
-      setCameraStatus(t('st.cameraDataError'), 'error');
+      report(t('st.cameraDataError'), 'error');
       return;
     }
 
@@ -1852,13 +1857,13 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     const channels = encoding === 'rgba8' || encoding === 'bgra8' ? 4 : 3;
     const supported = encoding === 'rgb8' || encoding === 'bgr8' || encoding === 'rgba8' || encoding === 'bgra8';
     if (!supported) {
-      setCameraStatus(encoding || t('st.encodingUnsupported'), 'warn');
+      report(encoding || t('st.encodingUnsupported'), 'warn');
       return;
     }
 
-    if (els.cameraCanvas.width !== width) els.cameraCanvas.width = width;
-    if (els.cameraCanvas.height !== height) els.cameraCanvas.height = height;
-    const ctx = els.cameraCanvas.getContext('2d');
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
     const frame = ctx.createImageData(width, height);
     const dst = frame.data;
     const step = Number(msg.step) || width * channels;
@@ -1877,9 +1882,8 @@ const FOLLOW_JOINT_TRAJECTORY_ACTION = `/${NS}/follow_joint_trajectory`;
     }
 
     ctx.putImageData(frame, 0, 0);
-    setCameraStatus(`${width}x${height}`, 'online');
-    updateDiagnostics();
-  }
+    report(`${width}x${height}`, 'online');
+  };
 
   function rosImageBytes(data) {
     if (!data) return null;

@@ -299,6 +299,28 @@ body:has(#ros-control-enable:checked) #ros-hardware-flag { color: var(--red); }
 }
 .layers-menu .field-row { border-top: 1px solid var(--line); padding-top: 12px; }
 .layers-menu #wrist-camera-model-status { margin: 6px 0 0; }
+#wrist-view {
+  position: absolute;
+  z-index: 6;
+  top: 14px;
+  left: 14px;
+  width: clamp(180px, 18vw, 272px);
+  border: 1px solid var(--outline);
+  border-radius: 15px;
+  box-shadow: var(--elevation);
+  overflow: hidden;
+  background: var(--surface);
+}
+#wrist-view[hidden] { display: none; }
+.wrist-bar { display: flex; align-items: center; justify-content: space-between; padding: 3px 5px 3px 12px; }
+#wrist-caption { color: var(--secondary); font-size: 12px; font-weight: 600; }
+#wrist-close { width: 28px; height: 28px; }
+#wrist-canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--surface-2); }
+@media (max-width: 720px) {
+  #wrist-view { width: clamp(136px, 40vw, 180px); top: 8px; left: 8px; }
+  .wrist-bar { padding: 1px 3px 1px 8px; }
+  #wrist-caption { font-size: 10px; }
+}
 .motion-toolbar button { font-size: 14px; min-height: 38px; padding-inline: 14px; font-weight: 600; }
 #tcp-frame { display: flex; gap: 2px; }
 #tcp-frame:has(+ #stop-path:not([hidden])) { margin-right: 4px; padding-right: 6px; border-right: 1px solid var(--outline); }
@@ -790,7 +812,7 @@ body:has(#load-status.failed) .loader { display: none; }
   content: "";
   width: min(94%, 84px);
   aspect-ratio: 176 / 104;
-  background: url("../models/dm-poses.png") var(--pose-x) center / 600% 100% no-repeat;
+  background: url("../models/dm-poses.png?v=20261231-dm5") var(--pose-x) center / 600% 100% no-repeat;
   transition: transform .18s ease-out;
 }
 #preset-buttons button:not(:disabled):hover::before { transform: translateY(-2px); }

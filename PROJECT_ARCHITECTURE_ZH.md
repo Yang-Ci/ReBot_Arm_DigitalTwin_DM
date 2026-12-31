@@ -74,7 +74,7 @@ flowchart LR
 
 ### 4.2 Fake Driver 模式
 
-`FakeReBotArmDriver` 提供与真机近似一致的 ROS 接口，不连接电机。它维护目标位置和当前位置，按速度上限逐步逼近目标，并发布关节、夹爪和机械臂状态。
+`FakereBotArmDriver` 提供与真机近似一致的 ROS 接口，不连接电机。它维护目标位置和当前位置，按速度上限逐步逼近目标，并发布关节、夹爪和机械臂状态。
 
 Fake Driver 是完整仿真栈中的“虚拟 ROS 执行器”。任务服务器向它发命令，MuJoCo 再订阅它发布的关节目标。因此它和 MuJoCo 的职责不同：
 
@@ -162,7 +162,7 @@ tau = clip(tau, -tau_limit, +tau_limit)
 - ROS 2 Python timer 不是硬实时控制周期，系统负载高时会有周期抖动；
 - 物理模型每次 500 Hz 回调只执行一个 1 ms `mj_step`，名义仿真时间约为墙上时间的一半，尚未做基于 elapsed time 的多步追赶；
 - 夹爪和物体摩擦系数较高，能提升演示抓取成功率，但未必等同真实材料参数；
-- STL 主要用于视觉，碰撞体是简化 box，这有利于稳定和性能，但会牺牲接触几何精度；
+- 机械臂和掌部使用分段凸包参与碰撞，碰撞边界与显示网格存在差异；
 - 当前没有自动化的静止抖动、能量漂移、接触穿透和实时率回归测试；
 - MuJoCo 版本未锁定，不同版本的求解结果可能存在细微差异。
 
@@ -170,13 +170,14 @@ tau = clip(tau, -tau_limit, +tau_limit)
 
 ### 5.5 MuJoCo 模型组成
 
-主要模型文件如下：
+`reBot_Arm_description/DM/mjcf/` 内有两个入口，共用一份机械臂定义。
 
-| 文件 | 特点 |
-| --- | --- |
-| `rebotarm_b601_stl.xml` | 完整质量/惯量、STL 外观、简化碰撞体、物理抓取参数，主模型 |
-| `rebotarm_b601_kinematic.xml` | 使用基础几何体表达机械臂，适合轻量运动学用途 |
-| `simple_rebotarm.xml` | 更简化的通用串联机械臂模型，几何与真实 B601 有差异 |
+| 入口 | 内容 | `nq / nv / nu` |
+| --- | --- | --- |
+| `dm_arm.xml` | 彩色本体、夹爪、七路电机、腕部视角和 `meshes/collision/` 下的碰撞网格 | 9 / 9 / 7 |
+| `dm_grasp_scene.xml` | 引用本体，补充桌面、三个物体、IK 目标和 `overhead_rgb` | 30 / 27 / 7 |
+
+ROS 默认加载抓取场景。物块的自由关节仍排在机械臂之前，加载时在原位置展开本体引用，保留旧的状态索引。`data.ctrl[:6]` 输入六轴力矩，`data.ctrl[6]` 输入夹爪驱动力，正值张开、负值闭合。力矩闭环和物理抓取节点继续使用 `qfrc_applied`，每步清零 `ctrl`，避免两路力叠加。
 
 `joint_map_kinematic.yaml` 将一个 ROS 夹爪关节映射为左右两个 MuJoCo 滑动关节，其中右指使用反向比例，实现对称开合。
 
@@ -191,7 +192,7 @@ tau = clip(tau, -tau_limit, +tau_limit)
 - 目标位姿可视化；
 - 最大关节速度和关节限位约束。
 
-`sim_rgb_camera.py` 使用官方 `mujoco.Renderer` 从模型中的固定相机渲染图像，发布 `/rebotarm/mujoco/overhead_rgb/image_raw`。`sim_color_detector.py` 再从 RGB 图像检测彩色物块并发布检测结果，网页可据此发起视觉抓取演示。
+`sim_rgb_camera.py` 通过 `mujoco.Renderer` 渲染俯视画面，发布到 `/rebotarm/mujoco/overhead_rgb/image_raw`。`sim_color_detector.py` 从俯视画面检测彩色物块，供网页发起视觉抓取。腕部默认无相机。仿真节点通过 `/rebotarm/mujoco/wrist_camera_model` 发布当前型号，接收 `/rebotarm/mujoco/wrist_camera_model/set` 上的选择请求。网页和渲染节点跟随仿真节点切换。装上相机后，渲染节点按需发布 `/rebotarm/mujoco/wrist_rgb/image_raw` 和 `/rebotarm/mujoco/wrist_rgb/camera_info`。卸下相机后停止腕部输出，俯视检测继续运行。
 
 ## 6. 网页控制台
 
@@ -223,7 +224,7 @@ tau = clip(tau, -tau_limit, +tau_limit)
 
 ### 6.3 模型加载
 
-Node.js 从相邻的 `reBotArm_ros2_DM/src/rebotarm_bringup/description/` 读取 `urdf/ReBot_Arm_DM.urdf` 和 `meshes/`。网页通过 `/api/urdf` 加载关节树，优先请求 `/api/visuals-v1` 压缩网格包，失败时按文件从 `/api/description/meshes/` 加载 STL。单独分发网页时，需同时保留这份 ROS 2 描述目录或调整 `server.js` 的路径。
+Node.js 从相邻的 `reBot_Arm_description/DM/` 读取 `urdf/reBot_Arm_DM.urdf` 和 `meshes/`。网页通过 `/api/urdf` 加载关节树，优先请求 `/api/visuals-v1` 压缩网格包，失败时按文件从 `/api/description/meshes/` 加载 STL。单独分发网页时，需同时保留这份 ROS 2 描述目录或调整 `server.js` 的路径。
 
 URDF 包含完整的夹爪。网页把总开口的一半传给 `finger_left`，通过 `mimic` 带动 `finger_right` 和 `pinion_joint`。网页和 MuJoCo 的 TCP 均位于 `end_link` 原点，虚拟抓取使用局部 X 为 −32 mm 的示例抓取中心。旧目标换算见[工具坐标系说明](./README_zh.md#dm-模型和工具坐标系)。
 
@@ -243,7 +244,7 @@ URDF 包含完整的夹爪。网页把总开口的一半传给 `finger_left`，�
 
 ### 6.5 ROS 连接链路
 
-网页不依赖 roslibjs，而是在 `ReBotRosClient` 中直接使用浏览器 `WebSocket` 实现 rosbridge JSON 消息。默认连接地址为：
+网页不依赖 roslibjs，而是在 `reBotRosClient` 中直接使用浏览器 `WebSocket` 实现 rosbridge JSON 消息。默认连接地址为：
 
 ```text
 ws://<主机实际 IP>:9090

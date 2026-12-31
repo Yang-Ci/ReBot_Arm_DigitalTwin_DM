@@ -7,7 +7,7 @@
     startFail: { key: 'llm.startFail', className: 'mini-pill error' }
   };
 
-  class ReBotLLMUI {
+  class reBotLLMUI {
     constructor() {
       this.started = false;
       this.statusCode = 'notStarted';
@@ -210,11 +210,11 @@
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
-      window.llmUI = new ReBotLLMUI();
+      window.llmUI = new reBotLLMUI();
       window.llmUI.init();
     });
   } else {
-    window.llmUI = new ReBotLLMUI();
+    window.llmUI = new reBotLLMUI();
     window.llmUI.init();
   }
 })();

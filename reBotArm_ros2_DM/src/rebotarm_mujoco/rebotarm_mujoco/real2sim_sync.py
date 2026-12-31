@@ -17,6 +17,11 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 import yaml
 
+from .wrist_cameras import load_with_wrist_camera
+
+
+from .wrist_control import WristControl
+
 
 @dataclass(frozen=True)
 class JointMapping:
@@ -111,8 +116,8 @@ class MujocoReal2Sim(Node):
 
         self.model_path = self._resolve_package_path(
             str(self.get_parameter("model_path").value or ""),
-            "models",
-            "rebotarm_b601_colored.xml",
+            "mjcf",
+            "dm_grasp_scene.xml",
         )
         joint_map_path = self._resolve_package_path(
             str(self.get_parameter("joint_map_file").value or ""),
@@ -197,6 +202,7 @@ class MujocoReal2Sim(Node):
         self._last_msg_monotonic: float | None = None
         self._warned_missing: set[str] = set()
         self._viewer = None
+        self.wrist = WristControl(self)
         self._attached_object: VirtualGraspObject | None = None
         self._attached_offset = np.zeros(3, dtype=np.float64)
         self._falling_objects: dict[str, float] = {}
@@ -243,34 +249,56 @@ class MujocoReal2Sim(Node):
         except Exception:
             return Path(__file__).resolve().parents[1]
 
+    @staticmethod
+    def _description_root() -> Path:
+        try:
+            installed = Path(get_package_share_directory("rebotarm_description")) / "DM"
+            if (installed / "mjcf/dm_arm.xml").is_file():
+                return installed
+        except (LookupError, ImportError):
+            pass
+        return Path(__file__).resolve().parents[4] / "reBot_Arm_description/DM"
+
     @classmethod
     def _resolve_package_path(cls, value: str, *fallback_parts: str) -> Path:
-        path = Path(value).expanduser() if value else cls._package_root().joinpath(*fallback_parts)
+        if fallback_parts[:1] not in (("mjcf",), ("models",)):
+            path = Path(value).expanduser() if value else Path(*fallback_parts)
+            return (cls._package_root() / path).resolve()
+
+        root = cls._description_root()
+        default = root.joinpath("mjcf", *fallback_parts[1:])
+        if not value:
+            return default.resolve()
+        path = Path(value).expanduser()
         if not path.is_absolute():
-            path = cls._package_root() / path
+            path = (root if path.parts[:1] == ("mjcf",) else cls._package_root()) / path
+        # Redirect only saved paths inside this package's retired models directory.
+        if path.parent.resolve() == (cls._package_root() / "models").resolve():
+            if path.name in ("dm_arm.xml", "dm_grasp_scene.xml"):
+                path = root / "mjcf" / path.name
+            elif path.name in ("rebotarm_b601_colored.xml", "rebotarm_b601_stl.xml",
+                              "rebotarm_b601_kinematic.xml", "simple_rebotarm.xml"):
+                path = default
         return path.resolve()
 
     @classmethod
     def _load_mujoco_model(cls, path: Path) -> mujoco.MjModel:
-        resolved = cls._xml_with_resolved_mesh_assets(path)
-        if resolved is None:
-            model = mujoco.MjModel.from_xml_path(str(path))
+        if path.parent.resolve() == (cls._description_root() / "mjcf").resolve():
+            model = load_with_wrist_camera(path)
         else:
-            resolved_xml, assets = resolved
-            model = mujoco.MjModel.from_xml_string(resolved_xml, assets=assets)
+            # Preserve the mesh resolver for user-provided scenes with external STL files.
+            resolved = cls._xml_with_resolved_mesh_assets(path)
+            if resolved is None:
+                model = mujoco.MjModel.from_xml_path(str(path))
+            else:
+                resolved_xml, assets = resolved
+                model = mujoco.MjModel.from_xml_string(resolved_xml, assets=assets)
         cls._apply_canonical_urdf_visuals(model)
         return model
 
     @classmethod
     def _canonical_visual_urdf(cls) -> Path:
-        try:
-            bringup_share = Path(get_package_share_directory("rebotarm_bringup"))
-        except Exception:
-            bringup_share = (
-                Path(__file__).resolve().parents[2]
-                / "rebotarm_bringup"
-            )
-        return bringup_share / "description" / "urdf" / "ReBot_Arm_DM.urdf"
+        return cls._description_root() / "urdf/reBot_Arm_DM.urdf"
 
     @classmethod
     def _apply_canonical_urdf_visuals(cls, model: mujoco.MjModel) -> None:
@@ -278,7 +306,7 @@ class MujocoReal2Sim(Node):
 
         MuJoCo still needs MJCF for dynamics, contacts, actuators, cameras, and
         task objects.  Robot visual ownership, however, stays in the canonical
-        ReBot_Arm_DM.urdf used directly by Web and RViz.
+        reBot_Arm_DM.urdf used directly by Web and RViz.
         """
         material_names = {
             name
@@ -360,6 +388,13 @@ class MujocoReal2Sim(Node):
     def _xml_with_resolved_mesh_assets(cls, path: Path) -> tuple[str, dict[str, bytes]] | None:
         tree = ET.parse(path)
         root = tree.getroot()
+        # The grasp scene keeps the free objects before the arm. Expand its
+        # model include in place so the mesh resolver sees the arm compiler,
+        # meshes and contact includes in both the source and installed layouts.
+        arm = root.find("./include[@file='dm_arm.xml']")
+        if arm is not None:
+            index = list(root).index(arm)
+            root[index:index + 1] = list(ET.parse(path.parent / arm.get("file")).getroot())
         mesh_elements = root.findall(".//mesh[@file]")
         if not mesh_elements:
             return None
@@ -373,7 +408,10 @@ class MujocoReal2Sim(Node):
         fallback_mesh_dirs = [
             meshdir,
             cls._package_root() / "meshes",
-            cls._package_root().parent / "rebotarm_bringup" / "description" / "meshes",
+            cls._description_root(),
+            cls._description_root() / "meshes",
+            cls._description_root() / "meshes/visual",
+            cls._description_root() / "meshes/collision",
         ]
 
         # from_xml_string has no filesystem base for the CAD contact includes.
@@ -635,7 +673,9 @@ class MujocoReal2Sim(Node):
     def _open_viewer_window(self) -> None:
         import mujoco.viewer
 
-        self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        self._viewer = mujoco.viewer.launch_passive(
+            self.model, self.data, key_callback=self.wrist.key_callback
+        )
         self._viewer.sync()
 
     def _joint_state_callback(self, msg: JointState) -> None:

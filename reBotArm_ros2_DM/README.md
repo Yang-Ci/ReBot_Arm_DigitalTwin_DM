@@ -75,14 +75,14 @@ install/setup.bash
 /opt/ros/*/setup.bash
 ```
 
-## STL MuJoCo 快速验证
+## MuJoCo 抓取场景快速验证
 
 如果刚修改过 MuJoCo 包，先构建一次：
 
 ```bash
-colcon build --symlink-install --packages-select rebotarm_mujoco
+colcon build --symlink-install --packages-select rebotarm_description rebotarm_mujoco
 source install/setup.bash
-REAL2SIM_MODEL=stl ./scripts/start_real2sim.sh
+./scripts/start_real2sim.sh
 ```
 
 ## MuJoCo tau_g 与力矩闭环
@@ -93,8 +93,7 @@ REAL2SIM_MODEL=stl ./scripts/start_real2sim.sh
 ./scripts/start_mujoco_torque_control.sh
 ```
 
-默认使用 STL 模型，并把 `/rebotarm/joint_states` 作为 MuJoCo 力矩闭环目标，
-所以可以跟随网页/fake driver 发布的关节状态。该节点同时发布 MuJoCo
+启动脚本加载 `dm_grasp_scene.xml`，默认从 `/rebotarm/mujoco/target_joint_states` 读取闭环目标。该节点同时发布 MuJoCo
 `tau_g`、SDK `tau_g` 以及差值：
 
 ```bash
@@ -103,10 +102,10 @@ ros2 topic echo /rebotarm/mujoco/sdk_tau_g --once
 ros2 topic echo /rebotarm/mujoco/tau_g_diff --once
 ```
 
-如果要完全独立于网页/fake driver 的纯 MuJoCo 目标话题，可以这样启动：
+如需跟随网页或 fake driver 发布的关节状态，指定目标话题。
 
 ```bash
-MUJOCO_TORQUE_TARGET_TOPIC=/rebotarm/mujoco/target_joint_states ./scripts/start_mujoco_torque_control.sh
+MUJOCO_TORQUE_TARGET_TOPIC=/rebotarm/joint_states ./scripts/start_mujoco_torque_control.sh
 ```
 
 然后下发目标姿态，不会控制真实硬件：

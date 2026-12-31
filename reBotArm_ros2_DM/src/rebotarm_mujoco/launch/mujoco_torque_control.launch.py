@@ -25,10 +25,12 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument("wrist_camera_model", default_value="none",
+                                  choices=["none", "d405", "d435i", "gemini2", "uvc32"]),
             DeclareLaunchArgument(
                 "model_path",
                 default_value=PathJoinSubstitution(
-                    [mujoco_share, "models", "rebotarm_b601_colored.xml"]
+                    [FindPackageShare("rebotarm_description"), "DM", "mjcf", "dm_grasp_scene.xml"]
                 ),
             ),
             DeclareLaunchArgument(
@@ -75,6 +77,7 @@ def generate_launch_description():
                 parameters=[
                     {
                         "model_path": model_path,
+                        "wrist_camera_model": LaunchConfiguration("wrist_camera_model"),
                         "joint_map_file": joint_map_file,
                         "target_joint_state_topic": target_joint_state_topic,
                         "compare_joint_state_topic": compare_joint_state_topic,

@@ -1,24 +1,13 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch.substitutions import PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
-    model = LaunchConfiguration("model")
     config_file = PathJoinSubstitution(
-        [
-            FindPackageShare("rebotarm_moveit_demos"),
-            "config",
-            PythonExpression(
-                [
-                    "'pick_place_rs.yaml' if '",
-                    model,
-                    "'.lower() == 'rs' else 'pick_place.yaml'",
-                ]
-            ),
-        ]
+        [FindPackageShare("rebotarm_moveit_demos"), "config", "pick_place.yaml"]
     )
 
     return LaunchDescription(
@@ -26,7 +15,8 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "model",
                 default_value="dm",
-                description="Robot model used by the active MoveIt demo: dm or rs",
+                choices=["dm", "DM"],
+                description="B601-DM robot model",
             ),
             Node(
                 package="rebotarm_moveit_demos",

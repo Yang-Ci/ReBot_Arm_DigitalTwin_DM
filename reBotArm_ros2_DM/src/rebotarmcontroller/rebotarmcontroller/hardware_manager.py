@@ -200,7 +200,7 @@ class HardwareManager:
                     with open(cfg_path, "r", encoding="utf-8") as f:
                         data = yaml.safe_load(f)
                     break
-        from .hardware_config import _default_hardware_config_path
+        from .hardware_config import _dm_urdf_path
 
         if not data or "groups" not in data:
             raise FileNotFoundError("Missing SDK DM joint groups in config/rebotarm_dm.yaml")
@@ -208,7 +208,7 @@ class HardwareManager:
             data["channel"] = channel
         # RebotArmEndPose takes its geometry from the arm instance, not the
         # global SDK cache. Both paths must resolve to the same DM description.
-        urdf = _default_hardware_config_path().parents[1] / "description/urdf/ReBot_Arm_DM.urdf"
+        urdf = _dm_urdf_path()
         data.update(urdf_path=str(urdf), end_effector_frame="end_link")
         return data
 

@@ -30,20 +30,26 @@
   const THREE_TO_ROS_FRAME = ROS_TO_THREE_FRAME.clone().invert();
 
   // Surface response keyed by the canonical URDF <material name>. Colour is
-  // always inherited from ReBot_Arm_DM.urdf so Web, RViz, and MuJoCo share one
+  // always inherited from reBot_Arm_DM.urdf so Web, RViz, and MuJoCo share one
   // palette; this table only describes Web-specific PBR surface response.
+  const aluminium = { roughness: 0.36, metalness: 0.78 };
+  const motor = { roughness: 0.40, metalness: 0.55 };
+  const polymer = { roughness: 0.67, metalness: 0.00 };
+  const inlay = { roughness: 0.54, metalness: 0.00 };
   const URDF_FINISH_PARAMS = {
-    matte_black: { roughness: 0.72, metalness: 0.02 },
-    hardware_black: { roughness: 0.38, metalness: 0.35 },
-    anodized_grey: { roughness: 0.36, metalness: 0.34 },
-    seeed_yellow: { roughness: 0.34, metalness: 0.18 },
-    silver_trim: { roughness: 0.28, metalness: 0.38 },
-    gripper_finger_black: { roughness: 0.72, metalness: 0.02 },
-    gripper_carriage_grey: { roughness: 0.38, metalness: 0.62 },
-    gripper_rack_metal: { roughness: 0.30, metalness: 0.38 },
-    gripper_seeed_yellow: { roughness: 0.34, metalness: 0.18 },
-    gripper_hardware_black: { roughness: 0.38, metalness: 0.35 },
-    gripper_base_metal: { roughness: 0.30, metalness: 0.38 }
+    matte_black: polymer,
+    hardware_black: motor,
+    base_black: { roughness: 0.38, metalness: 0.65 },
+    fastener_steel: { roughness: 0.31, metalness: 0.80 },
+    anodized_grey: aluminium,
+    seeed_yellow: inlay,
+    silver_trim: { roughness: 0.44, metalness: 0.78 },
+    gripper_finger_black: polymer,
+    gripper_carriage_grey: { roughness: 0.42, metalness: 0.57 },
+    gripper_rack_metal: aluminium,
+    gripper_seeed_yellow: inlay,
+    gripper_hardware_black: motor,
+    gripper_base_metal: aluminium
   };
 
   const jointDefs = [
@@ -81,10 +87,12 @@
   let sceneDirty = true;
   let sceneResizeObserver;
   let renderer;
+  let studioMap;
   let controls;
   let robot;
   let robotFrame;
   let ghostRobot;
+  let wristCamera;
   const ghostAngles = {};
   let ghostDisplayActive = false;
   let hardwareFeedbackDriven = false;
@@ -201,6 +209,7 @@
       return;
     }
     setupScene();
+    wristCamera = new window.reBotWristCamera(styleRobot, () => invalidateScene(true));
     setupEvents();
     updateTeachingStatus();
     loadRobot().catch(error => failLoad(error));
@@ -264,7 +273,16 @@
     renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.needsUpdate = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.domElement.addEventListener('webglcontextrestored', () => invalidateScene(true));
+    renderer.domElement.addEventListener('webglcontextrestored', () => {
+      studioMap?.dispose();
+      studioMap = makeStudioMap();
+      robot?.traverse(child => {
+        if (!child.isMesh || !URDF_FINISH_PARAMS[child.material?.name]) return;
+        child.material.envMap = studioMap?.texture || null;
+        child.material.needsUpdate = true;
+      });
+      invalidateScene(true);
+    });
     // This project ships Three.js r128, which uses outputEncoding. Keep the
     // newer property as a forward-compatible path when the library is updated.
     if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
@@ -311,29 +329,62 @@
     scene.add(dragErrorLine);
   }
 
-  function setupLights() {
-    scene.add(new THREE.HemisphereLight(0xf6f9ff, 0x777f87, 0.78));
+  // A small local reflection environment gives metal parts broad highlights.
+  // Pre-filter it once, only for the arm. The task colours and background
+  // remain independent of the model finish.
+  function makeStudioMap() {
+    if (!THREE.PMREMGenerator || (!renderer.capabilities.isWebGL2 &&
+        !renderer.extensions.has('EXT_shader_texture_lod'))) return null;
+    const room = new THREE.Scene();
+    const panels = new THREE.PlaneGeometry(1, 1);
+    const generator = new THREE.PMREMGenerator(renderer);
+    function panel(x, y, z, w, h, power, tint) {
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(tint).multiplyScalar(power), side: THREE.DoubleSide
+      });
+      const light = new THREE.Mesh(panels, material);
+      light.position.set(x, y, z);
+      light.scale.set(w, h, 1);
+      light.lookAt(0, 0, 0);
+      room.add(light);
+    }
+    try {
+      // Tall softboxes, a ceiling strip and the return from the worktop.
+      panel( 2.7, 1.9,  1.6, 2.4, 4.2, 3.7, 0xfffaf0);
+      panel(-2.2, 1.3, -2.5, 1.2, 4.4, 4.2, 0xe5efff);
+      panel( 0.1, 3.6, -0.3, 5.0, 2.3, 2.8, 0xffffff);
+      panel( 0.0,-2.0,  0.0, 8.0, 8.0, 0.2, 0xe9eef4);
+      panel( 0.0, 0.4, -3.6, 4.8, 1.4, 0.9, 0xf2f7ff);
+      return generator.fromScene(room, 0.035, 0.1, 15);
+    } catch (error) {
+      console.warn('Studio reflections unavailable, using direct lighting.', error);
+      return null;
+    } finally {
+      for (const light of room.children) light.material.dispose();
+      panels.dispose();
+      generator.dispose();
+    }
+  }
 
-    const key = new THREE.DirectionalLight(0xfffaf2, 1.23);
-    key.position.set(1.4, 2.2, 1.2);
+  function setupLights() {
+    studioMap = makeStudioMap();
+    scene.add(new THREE.HemisphereLight(0xf6f9ff, 0x8c939d, studioMap ? 0.48 : 0.78));
+    const key = new THREE.DirectionalLight(0xfffaf3, studioMap ? 1.06 : 1.23);
+    key.position.set(1.1, 2.1, -1.45);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
-    key.shadow.normalBias = 0.00065;
-    key.shadow.bias = -0.00004;
-    key.shadow.camera.near = 0.1;
-    key.shadow.camera.far = 6;
-    key.shadow.camera.left = -1.4;
-    key.shadow.camera.right = 1.4;
-    key.shadow.camera.top = 1.4;
-    key.shadow.camera.bottom = -1.4;
+    key.shadow.normalBias = 0.00072;
+    key.shadow.bias = -0.00008;
+    Object.assign(key.shadow.camera, {
+      left: -1.06, right: 1.06, top: 1.06, bottom: -1.06, near: 0.55, far: 4.8
+    });
+    key.shadow.camera.updateProjectionMatrix();
     scene.add(key);
-
-    const side = new THREE.DirectionalLight(0xe4ecff, 0.38);
-    side.position.set(-1, 0.6, -1.2);
-    scene.add(side);
-
-    const rim = new THREE.DirectionalLight(0xf4f8ff, 0.42);
-    rim.position.set(-0.8, 1.5, 1.8);
+    const fill = new THREE.DirectionalLight(0xe9f0ff, 0.28);
+    fill.position.set(-1.7, 0.8, -0.8);
+    scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xf5f8ff, 0.56);
+    rim.position.set(-0.8, 1.1, 1.8);
     scene.add(rim);
   }
 
@@ -362,7 +413,7 @@
     // Ground the base on the transparent stage using the existing key-light map.
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(3.6, 3.6),
-      new THREE.ShadowMaterial({ color: 0x182235, opacity: 0.13, depthWrite: false })
+      new THREE.ShadowMaterial({ color: 0x182235, opacity: 0.18, depthWrite: false })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.001;
@@ -582,8 +633,64 @@
     getJoint(model, 'finger_left')?.setJointValue(travel);
   }
 
-  // Keep the bundle indexed on the GPU. The material shades each triangle
-  // independently, so shared CAD vertices don't round off hard edges.
+  // Split normals at machined corners while sharing them along curved barrels.
+  // This leaves positions, winding and triangle order exactly as supplied.
+  function shadeCadEdges(geometry) {
+    const source = geometry.index;
+    if (!source) return;
+    const points = geometry.getAttribute('position');
+    const index = source.array;
+    const heads = new Int32Array(points.count).fill(-1);
+    const next = new Int32Array(index.length);
+    const xyz = new Float32Array(index.length * 3);
+    const normals = new Float32Array(index.length * 3);
+    const faces = new Uint32Array(index.length);
+    const threshold = Math.cos(32 * DEG);
+    let count = 0;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    const ab = new THREE.Vector3(), ac = new THREE.Vector3(), face = new THREE.Vector3();
+    function corner(i, p, angle) {
+      const key = index[i];
+      let j = heads[key];
+      while (j !== -1) {
+        const x = normals[3*j], y = normals[3*j+1], z = normals[3*j+2];
+        const dot = x * face.x + y * face.y + z * face.z;
+        if (dot > 0 && dot * dot >= threshold * threshold * (x*x + y*y + z*z)) break;
+        j = next[j];
+      }
+      if (j === -1) {
+        j = count++;
+        next[j] = heads[key];
+        heads[key] = j;
+        p.toArray(xyz, 3*j);
+      }
+      normals[3*j] += face.x * angle;
+      normals[3*j+1] += face.y * angle;
+      normals[3*j+2] += face.z * angle;
+      faces[i] = j;
+    }
+    for (let i = 0; i < index.length; i += 3) {
+      a.fromBufferAttribute(points, index[i]);
+      b.fromBufferAttribute(points, index[i+1]);
+      c.fromBufferAttribute(points, index[i+2]);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      const area = face.crossVectors(ab, ac).length();
+      // Weight by corner angle, independent of the CAD tessellator's diagonals.
+      const dot = ab.dot(ac);
+      const alpha = Math.atan2(area, dot);
+      const beta = Math.atan2(area, ab.lengthSq() - dot);
+      face.normalize();
+      corner(i, a, alpha);
+      corner(i+1, b, beta);
+      corner(i+2, c, Math.max(0, Math.PI - alpha - beta));
+    }
+    geometry.setIndex(new THREE.BufferAttribute(count <= 65535 ? new Uint16Array(faces) : faces, 1));
+    geometry.setAttribute('position', new THREE.BufferAttribute(xyz.slice(0, 3 * count), 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals.slice(0, 3 * count), 3));
+    geometry.normalizeNormals();
+  }
+
   function unpackVisuals(buffer, indexed = true) {
     const length = new DataView(buffer).getUint32(0, true);
     const entries = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
@@ -648,6 +755,7 @@
       delete window.reBotVisuals;
     }
     loader.packages = {
+      rebotarm_description: new URL('api', document.baseURI).href,
       rebotarm_bringup: new URL('api', document.baseURI).href
     };
 
@@ -671,6 +779,7 @@
     try {
       styleRobot(robot, false);
       createGhostRobot();
+      wristCamera.attach(robot, ghostRobot);
       // ROS feedback can arrive while geometry is still downloading.
       for (const { name } of jointDefs) setJoint(name, currentAngles[name], false, { emit: false });
       estimateWorkspaceEnvelope();
@@ -731,10 +840,16 @@
       const source = child.material;
       if (!child.isMesh || !source || !URDF_FINISH_PARAMS[source.name] || materials.has(source.name)) return;
       const color = source.color.clone();
-      // Preserve the saturation of the lime inlay through ACES tone mapping.
-      if (source.name.endsWith('seeed_yellow')) color.convertSRGBToLinear();
+      // The pigmented parts are specified as display colours. Keep the
+      // lime out of the filmic shoulder, and retain black on bright faces.
+      const finish = URDF_FINISH_PARAMS[source.name];
+      if (finish === inlay || finish === polymer) color.convertSRGBToLinear();
       materials.set(source.name, new THREE.MeshStandardMaterial({
-        color, name: source.name, flatShading: Boolean(child.geometry.index),
+        color, name: source.name, flatShading: false,
+        envMap: studioMap ? studioMap.texture : null,
+        envMapIntensity: finish === inlay ? 0.32 : finish === polymer ? 0.45 : 0.85,
+        toneMapped: finish !== inlay,
+        shadowSide: THREE.BackSide,
         side: THREE.DoubleSide, ...URDF_FINISH_PARAMS[source.name]
       }));
     });
@@ -748,6 +863,7 @@
       }
       const primary = materials.get(child.material?.name);
       if (!primary) return;
+      shadeCadEdges(child.geometry);
       child.material = primary;
     });
   }
@@ -2469,6 +2585,7 @@
       updateTcpHud();
       updateDragErrorLine();
       controls.update(tcpMarker.position.y);
+      wristCamera.draw(renderer, scene, [ghostRobot, tcpMarker, envelopeGroup]);
       renderer.render(scene, camera);
       updateDragMarker();
       sceneDirty = false;

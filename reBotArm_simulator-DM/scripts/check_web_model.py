@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT / 'reBotArm_ros2_DM/src/rebotarm_mujoco/models/rebotarm_b601_colored.xml'
+MODEL = ROOT / 'reBot_Arm_description/DM/mjcf/dm_arm.xml'
 # Degrees for joints 1–6 and full jaw opening in millimetres.
 POSES = [
     [0, 0, 0, 0, 0, 0, 0],

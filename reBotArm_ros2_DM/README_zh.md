@@ -201,7 +201,7 @@ ros2 run rebotarmcontroller reBotArmController
 ```bash
 ./scripts/start_fake_bringup.sh
 ./scripts/start_joint_slider_gui.sh
-REAL2SIM_MODEL=stl ./scripts/start_real2sim.sh
+./scripts/start_real2sim.sh
 ./scripts/start_mujoco_torque_control.sh
 ```
 
@@ -224,12 +224,10 @@ MuJoCo `tau_g` 对比 SDK `tau_g`，以及纯 MuJoCo `tau_g + PD` 力矩闭环�
 ./scripts/start_mujoco_torque_control.sh
 ```
 
-该脚本默认使用 STL 模型，并把 `/rebotarm/joint_states` 作为 MuJoCo 力矩闭环目标，
-所以可以跟随网页/fake driver 发布的关节状态。若要完全独立测试纯 MuJoCo 目标话题，
-用：
+启动脚本加载 `dm_grasp_scene.xml`，默认从 `/rebotarm/mujoco/target_joint_states` 读取闭环目标。如需跟随网页或 fake driver 发布的关节状态，指定目标话题。
 
 ```bash
-MUJOCO_TORQUE_TARGET_TOPIC=/rebotarm/mujoco/target_joint_states ./scripts/start_mujoco_torque_control.sh
+MUJOCO_TORQUE_TARGET_TOPIC=/rebotarm/joint_states ./scripts/start_mujoco_torque_control.sh
 ```
 
 常用观察话题：
@@ -573,7 +571,7 @@ sudo usermod -a -G dialout $USER
 确认 URDF mesh 路径已经是：
 
 ```text
-package://rebotarm_bringup/description/meshes/...
+package://rebotarm_description/DM/meshes/...
 ```
 
 ### FastDDS SHM 端口提示

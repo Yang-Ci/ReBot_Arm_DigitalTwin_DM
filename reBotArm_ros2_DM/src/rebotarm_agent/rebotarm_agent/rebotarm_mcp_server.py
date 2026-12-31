@@ -71,10 +71,10 @@ class _MissingFastMCP:
 
 
 mcp = FastMCP("reBotArm MCP Server") if FastMCP is not None else _MissingFastMCP()
-_bridge: "ReBotArmToolBridge | None" = None
+_bridge: "reBotArmToolBridge | None" = None
 
 
-class ReBotArmToolBridge(Node):
+class reBotArmToolBridge(Node):
     """Bridge high-level MCP tools to the existing reBotArm ROS API."""
 
     def __init__(
@@ -937,7 +937,7 @@ class ReBotArmToolBridge(Node):
 
     @staticmethod
     def _estimate_grasp_opening_mm(target: dict[str, Any]) -> float:
-        return float(ReBotArmToolBridge._estimate_grasp_plan(target)["command_mm"])
+        return float(reBotArmToolBridge._estimate_grasp_plan(target)["command_mm"])
 
     def _wait_for_detection(
         self,
@@ -1095,17 +1095,17 @@ class ReBotArmToolBridge(Node):
         right: dict[str, Any],
         threshold: float,
     ) -> bool:
-        if ReBotArmToolBridge._target_color(left) != ReBotArmToolBridge._target_color(right):
+        if reBotArmToolBridge._target_color(left) != reBotArmToolBridge._target_color(right):
             return False
-        dx = ReBotArmToolBridge._finite_float(left.get("x"), math.nan) - ReBotArmToolBridge._finite_float(
+        dx = reBotArmToolBridge._finite_float(left.get("x"), math.nan) - reBotArmToolBridge._finite_float(
             right.get("x"),
             math.nan,
         )
-        dy = ReBotArmToolBridge._finite_float(left.get("y"), math.nan) - ReBotArmToolBridge._finite_float(
+        dy = reBotArmToolBridge._finite_float(left.get("y"), math.nan) - reBotArmToolBridge._finite_float(
             right.get("y"),
             math.nan,
         )
-        dz = ReBotArmToolBridge._finite_float(left.get("z"), 0.0) - ReBotArmToolBridge._finite_float(
+        dz = reBotArmToolBridge._finite_float(left.get("z"), 0.0) - reBotArmToolBridge._finite_float(
             right.get("z"),
             0.0,
         )
@@ -1124,10 +1124,10 @@ class ReBotArmToolBridge(Node):
             "yellow": 0.044,
             "blue": 0.044,
         }
-        color = ReBotArmToolBridge._target_color(target)
-        width = ReBotArmToolBridge._finite_float(target.get("width_m"), math.nan)
-        height = ReBotArmToolBridge._finite_float(target.get("height_m"), math.nan)
-        shortest = ReBotArmToolBridge._finite_float(target.get("shortest_m"), math.nan)
+        color = reBotArmToolBridge._target_color(target)
+        width = reBotArmToolBridge._finite_float(target.get("width_m"), math.nan)
+        height = reBotArmToolBridge._finite_float(target.get("height_m"), math.nan)
+        shortest = reBotArmToolBridge._finite_float(target.get("shortest_m"), math.nan)
         yaw_rad = 0.0
 
         if width > 0 and height > 0:
@@ -1147,7 +1147,7 @@ class ReBotArmToolBridge(Node):
             cross_section = shortest
             if not math.isfinite(cross_section) or cross_section <= 0:
                 cross_section = fallback_by_color.get(color, 0.05)
-            reported_yaw = ReBotArmToolBridge._finite_float(
+            reported_yaw = reBotArmToolBridge._finite_float(
                 target.get("grasp_yaw_rad"),
                 math.nan,
             )
@@ -1158,12 +1158,12 @@ class ReBotArmToolBridge(Node):
         if nominal is not None:
             cross_section = max(float(cross_section), nominal)
 
-        physical_gap = ReBotArmToolBridge._clamp(
+        physical_gap = reBotArmToolBridge._clamp(
             float(cross_section) - _GRIPPER_SQUEEZE_M,
             _GRIPPER_MIN_OBJECT_GRASP_M,
             _GRIPPER_EFFECTIVE_GAP_M,
         )
-        command_m = ReBotArmToolBridge._physical_gap_to_gripper_command(physical_gap)
+        command_m = reBotArmToolBridge._physical_gap_to_gripper_command(physical_gap)
         return {
             "command_mm": command_m * 1000.0,
             "physical_gap_m": physical_gap,
@@ -1174,7 +1174,7 @@ class ReBotArmToolBridge(Node):
     def _physical_gap_to_gripper_command(physical_gap_m: float) -> float:
         travel = max(_GRIPPER_VISUAL_TRAVEL_M, 0.001)
         open_m = _GRIPPER_OPEN_MM / 1000.0
-        return ReBotArmToolBridge._clamp(
+        return reBotArmToolBridge._clamp(
             ((float(physical_gap_m) - _GRIPPER_BASE_GAP_M) / travel) * open_m,
             _GRIPPER_CLOSE_MM / 1000.0,
             open_m,
@@ -1186,7 +1186,7 @@ class ReBotArmToolBridge(Node):
         sy = math.sin(yaw / 2.0)
         cy = math.cos(yaw / 2.0)
         s90 = math.sqrt(0.5)
-        return ReBotArmToolBridge._pose_from_xyz_quat(
+        return reBotArmToolBridge._pose_from_xyz_quat(
             x,
             y,
             z,
@@ -1236,7 +1236,7 @@ class ReBotArmToolBridge(Node):
         pitch_deg: float,
         yaw_deg: float,
     ) -> Pose:
-        qx, qy, qz, qw = ReBotArmToolBridge._quat_from_rpy_deg(
+        qx, qy, qz, qw = reBotArmToolBridge._quat_from_rpy_deg(
             roll_deg, pitch_deg, yaw_deg
         )
         pose = Pose()
@@ -1308,7 +1308,7 @@ class ReBotArmToolBridge(Node):
         return max(float(minimum), min(float(maximum), float(value)))
 
 
-def _require_bridge() -> ReBotArmToolBridge:
+def _require_bridge() -> reBotArmToolBridge:
     if _bridge is None:
         raise RuntimeError("reBotArm MCP bridge is not initialized")
     return _bridge
@@ -1508,7 +1508,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rclpy.init(args=ros_args)
     executor = MultiThreadedExecutor(num_threads=4)
-    _bridge = ReBotArmToolBridge(
+    _bridge = reBotArmToolBridge(
         namespace=args.namespace,
         motion_allowed=args.motion_mode == "allow",
         service_timeout_sec=args.service_timeout_sec,

@@ -37,7 +37,7 @@ def generate_launch_description():
     ee_frame_id = LaunchConfiguration("ee_frame_id")
 
     urdf_file = PathJoinSubstitution(
-        [bringup_share, "description", "urdf", "ReBot_Arm_DM.urdf"]
+        [FindPackageShare("rebotarm_description"), "DM", "urdf", "reBot_Arm_DM.urdf"]
     )
     rviz_urdf_compat = PathJoinSubstitution(
         [bringup_share, "launch", "rviz_urdf_compat.py"]

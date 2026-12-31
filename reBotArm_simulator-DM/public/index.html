@@ -9,12 +9,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="reBot Arm">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>ReBot Arm B601-DM</title>
+  <title>reBot Arm B601-DM</title>
   <link rel="icon" type="image/png" href="./favicon.png">
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="manifest" href="./manifest.webmanifest">
   <script src="./js/appearance.js?v=20261231-dm1"></script>
-  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261231-dm1">
+  <link rel="stylesheet" href="./css/rebot-sim.css?v=20261231-wrist1">
 </head>
 <body>
   <header class="app-bar top-hud">
@@ -70,6 +70,21 @@
             <input type="checkbox" id="toggle-mujoco-scene" checked>
             <span data-i18n="layer.mujocoScene">MuJoCo 抓取场景</span>
           </label>
+          <label class="field-row">
+            <span data-i18n="wrist.title">腕部相机</span>
+            <select id="wrist-camera-model" aria-describedby="wrist-camera-model-status" disabled>
+              <option value="none" selected data-i18n="wrist.optionNone">无相机</option>
+              <option value="d405">RealSense D405</option>
+              <option value="d435i">RealSense D435i</option>
+              <option value="gemini2">Orbbec Gemini 2</option>
+              <option value="uvc32">UVC 32×32 · ET-S231</option>
+            </select>
+          </label>
+          <p class="ros-message" id="wrist-camera-model-status" role="status" aria-live="polite"></p>
+          <label class="switch-row">
+            <input type="checkbox" id="wrist-preview-check" aria-controls="wrist-view" checked disabled>
+            <span data-i18n="wrist.show">显示腕部画面</span>
+          </label>
         </div>
       </details>
       <button type="button" id="toggle-guides" aria-pressed="false" data-i18n-title="joint.guidesHint">
@@ -119,6 +134,15 @@
     <div class="work-area">
       <section class="viewport" id="viewport">
         <div id="scene-host" class="scene-host"></div>
+        <aside id="wrist-view" hidden aria-labelledby="wrist-caption">
+          <div class="wrist-bar">
+            <span id="wrist-caption"></span>
+            <button class="icon-btn" id="wrist-close" type="button" data-i18n-aria="wrist.hide" aria-label="隐藏腕部画面">
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+          <canvas id="wrist-canvas" width="320" height="240"></canvas>
+        </aside>
         <div id="drag-marker" class="drag-marker">
           <svg id="tcp-gizmo" aria-hidden="true" width="1" height="1"></svg>
           <span class="tcp-origin" data-i18n-title="app.dragTcp" title="拖动中心自由移动"></span>
@@ -500,7 +524,7 @@
           <div class="section metrics">
             <h3 data-i18n="metrics.title">机械臂信息</h3>
             <dl>
-              <div><dt data-i18n="metrics.model">模型</dt><dd data-i18n="metrics.modelVal">ReBot Arm B601-DM</dd></div>
+              <div><dt data-i18n="metrics.model">模型</dt><dd data-i18n="metrics.modelVal">reBot Arm B601-DM</dd></div>
               <div><dt data-i18n="metrics.dof">自由度</dt><dd data-i18n="metrics.dofVal">6 DOF + 夹爪</dd></div>
               <div><dt data-i18n="metrics.frame">坐标</dt><dd data-i18n="metrics.frameVal">X 前 / Y 左 / Z 上</dd></div>
             </dl>
@@ -626,21 +650,23 @@
         </div>
       </dialog>
   <script src="./js/pwa.js?v=20261231-dm1"></script>
-  <script src="./js/i18n.js?v=20261231-dm3"></script>
+  <script src="./js/i18n.js?v=20261231-wrist1"></script>
   <script src="./js/ros/rebot-ros-client.js?v=20261231-dm3"></script>
   <script src="./js/camera-window.js?v=20261231-dm1"></script>
   <script src="./js/control-mode.js?v=20261231-dm1"></script>
   <script src="./js/ros/dm-motion.js?v=20261231-dm1"></script>
-  <script src="./js/ros/rebot-ros-ui.js?v=20261231-dm3"></script>
+  <script src="./js/ros/rebot-ros-ui.js?v=20261231-wrist1"></script>
   <template id="console-scripts">
     <script src="./lib/three-r128.min.js"></script>
     <script src="./lib/STLLoader-umd.js"></script>
+    <script src="./lib/ColladaLoader.js"></script>
     <script src="./lib/URDFLoader.js"></script>
+    <script src="./js/wrist-camera.js?v=20261231-wrist"></script>
     <script src="./js/tcp-kinematics.js?v=20261231-dm1"></script>
     <script src="./js/tcp-gizmo.js?v=20261231-dm1"></script>
     <script src="./js/joint-callouts.js?v=20261231-dm1"></script>
     <script src="./js/pose-library.js?v=20261231-dm1"></script>
-    <script src="./js/rebot-sim.js?v=20261231-dm3"></script>
+    <script src="./js/rebot-sim.js?v=20261231-wrist1"></script>
     <script src="./js/rebot-llm.js?v=20261231-dm1"></script>
   </template>
   <script src="./js/boot.js?v=20261231-dm1"></script>

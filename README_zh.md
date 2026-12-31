@@ -1,4 +1,4 @@
-# ReBot Arm 数字孪生与控制平台 — B601-DM
+# reBot Arm 数字孪生与控制平台 — B601-DM
 
 > English: [README.md](./README.md)
 
@@ -8,16 +8,18 @@
 
 ## DM 模型和工具坐标系
 
-URDF、网格和 MuJoCo 场景来自 [Seeed reBot-DevArm 的 DM 模型（a5dc7d8）](https://github.com/Seeed-Projects/reBot-DevArm/tree/a5dc7d8b2c822d90ede0bb0dd4796822a998216d/Rebot_Arm_description/DM)。ROS 2、MoveIt 和[网页控制台](./reBotArm_simulator-DM/README.md)共用机械描述。夹爪命令仍表示双指总开口（0–100 mm），齿轮跟随左指运动，无需额外的电机命令。
+URDF、网格和 MuJoCo 场景采用 [reBot_Arm_description 的 DM 模型](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/DM/README_zh.md)。ROS 2、MoveIt 和[网页控制台](./reBotArm_simulator-DM/README.md)共用机械描述。夹爪命令仍表示双指总开口（0–100 mm），齿轮跟随左指运动，无需额外的电机命令。
 
-**复用旧位姿前请核对 TCP。** MoveIt 的 `gripper_tcp` 和完整 MuJoCo 场景的 `tcp` 现在与 `end_link` 重合。原来按 −105 mm 偏移保存的笛卡尔目标可在 MuJoCo 中用 `tcp_legacy` 复核。换用新 TCP 时，将该目标沿自身 X 轴正向平移 105 mm。关节角记录无需此转换。仿真抓取示例使用 `grasp_center`（局部 X 为 −32 mm）。
+[`dm_arm.xml`](reBot_Arm_description/DM/mjcf/dm_arm.xml) 定义机械臂、夹爪和七路电机。[数字孪生加载器](reBotArm_ros2_DM/src/rebotarm_mujoco/rebotarm_mujoco/wrist_cameras.py)默认不装腕部相机。在网页「图层 → 腕部相机」选择型号，或在 MuJoCo 窗口按 `C`，即可同步切换机身、支架、碰撞和腕部画面。[`dm_grasp_scene.xml`](reBot_Arm_description/DM/mjcf/dm_grasp_scene.xml) 引用本体，加入桌面、物块、IK 目标和俯视相机。ROS 2 默认加载抓取场景，正运动学示例使用本体。原有力矩控制和抓取节点继续使用 `qfrc_applied`，电机输入保持为零。详见[控制与相机说明](reBotArm_ros2_DM/src/rebotarm_mujoco/README.md#model-and-controls)。
+
+**复用旧位姿前请核对 TCP。** MoveIt 的 `gripper_tcp` 和 MuJoCo 场景的 `tcp` 现在与 `end_link` 重合。原来按 −105 mm 偏移保存的笛卡尔目标可在 MuJoCo 中用 `tcp_legacy` 复核。换用新 TCP 时，将该目标沿自身 X 轴正向平移 105 mm。关节角记录无需此转换。仿真抓取示例使用 `grasp_center`（局部 X 为 −32 mm）。
 
 真机驱动对 `FollowJointTrajectory` 各段按单关节 0.60 rad/s 上限延长时间，保留停顿。网页同步调整示教回放的夹爪时序。安全回零服务在六轴反馈全部落入零位 ±0.03 rad 后才报告成功。
 
-安装 MuJoCo 和 NumPy 后，在仓库根目录执行以下命令可比对上游文件。省略 `--upstream` 及路径可只检查本地模型。
+安装 MuJoCo 和 NumPy 后，在仓库根目录执行以下命令。`--upstream` 指向包含 `dm_arm.xml` 和 `dm_grasp_scene.xml` 的官方 DM 目录。省略该选项及路径可只检查本地模型。
 
 ```bash
-python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-DevArm/Rebot_Arm_description/DM
+python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot_Arm_description/DM
 ```
 
 ## 硬件要求
@@ -46,8 +48,8 @@ python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-Dev
 | 内容 | 位置 | 说明 |
 | --- | --- | --- |
 | ROS 2 包（7 个） | `reBotArm_ros2_DM/src/` | msgs、controller、bringup、mujoco、agent |
-| URDF + STL 网格 | `rebotarm_bringup/description/` | 机械臂模型文件 |
-| MuJoCo 模型 | `rebotarm_mujoco/models/` | STL/运动学 XML |
+| URDF + STL 网格 | `reBot_Arm_description/DM/` | 机械臂模型文件 |
+| MuJoCo 模型 | `reBot_Arm_description/DM/mjcf/` | 本体 [`dm_arm.xml`](reBot_Arm_description/DM/mjcf/dm_arm.xml) · 抓取场景 [`dm_grasp_scene.xml`](reBot_Arm_description/DM/mjcf/dm_grasp_scene.xml) |
 | 网页前端 | `reBotArm_simulator-DM/` | Three.js + HTML/CSS/JS |
 | 启动脚本 | `reBotArm_ros2_DM/scripts/` | 一键启动 |
 
@@ -115,7 +117,7 @@ pip install -e .    # 可编辑安装，或直接用 sys.path 引用
 `setup.sh` 自动完成 venv 创建（`--system-site-packages`）、Python 依赖安装、`tf_transformations` 提取、导入验证和 `colcon build`：
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM
+cd ~/reBot_Arm_DigitalTwin_DM
 ./setup.sh
 ```
 
@@ -129,14 +131,16 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 ├─ setup.sh                         可重复执行的一键安装与版本检查
 ├─ rebotarm                         统一启动、停止、状态和诊断入口
 ├─ requirements.txt                 Python 依赖兼容版本范围
-├─ reBotArm_ros2_DM/    ROS 2 工作空间
+├─ reBot_Arm_description/           DM 模型和通用腕部视角
+├─ reBotArm_ros2_DM/                ROS 2 工作空间
 │  ├─ scripts/                      一键启动脚本
 │  ├─ third_party/                  新安装时的 reBotArm_control_py SDK
 │  ├─ .venv/                        项目 Python 虚拟环境（由 setup.sh 创建）
 │  └─ src/
 │     ├─ rebotarm_msgs/             自定义 msg/srv/action
 │     ├─ rebotarmcontroller/        真机驱动、Fake Driver、硬件管理
-│     ├─ rebotarm_bringup/          URDF、STL、launch、电机配置
+│     ├─ rebotarm_description/      安装模型和共用相机资源
+│     ├─ rebotarm_bringup/          launch、电机配置
 │     ├─ rebotarm_mujoco/           MuJoCo 仿真、IK、相机、视觉
 │     ├─ rebotarm_moveit_config/   MoveIt 运动规划配置
 │     ├─ rebotarm_moveit_demos/    MoveIt 演示（画方块、抓取放置）
@@ -160,8 +164,8 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 ### 克隆后一键安装（推荐）
 
 ```bash
-git clone https://github.com/Yang-Ci/ReBot_Arm_DigitalTwin_DM.git
-cd ReBot_Arm_DigitalTwin_DM
+git clone https://github.com/Yang-Ci/reBot_Arm_DigitalTwin_DM.git
+cd reBot_Arm_DigitalTwin_DM
 ./setup.sh
 ./rebotarm doctor
 ```
@@ -179,7 +183,7 @@ DM 冷启动时，驱动校验六轴反馈、使能电机，再按使能后的�
 若出现 `DM_HOLD_ONLY`，实测角度在反馈容差内，但超出了运动指令范围。六轴只保持原位，不自动拉回零位，也不接受运动、回零或切入重补。先可靠支撑并失能，检查实际位置和零点，恢复到运动范围后重新使能。
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM
+cd ~/reBot_Arm_DigitalTwin_DM
 ./rebotarm start all
 ```
 
@@ -199,7 +203,7 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 所有命令前先 source 环境（统一启动入口自启动）：
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 source scripts/source_rebotarm_env.sh
 ```
 
@@ -233,7 +237,7 @@ ros2 service call /rebotarm/safe_home std_srvs/srv/Trigger   # 安全回零
 **Terminal 2 — rosbridge：**
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 source scripts/source_rebotarm_env.sh
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090
 ```
@@ -241,7 +245,7 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090
 **Terminal 3 — Web 服务器：**
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM
 cp .env.example .env   # 首次使用：复制环境变量模板
 # 编辑 .env，把 localhost 改成虚拟机 IP（如 ws://192.168.x.x:9090）
 node server.js

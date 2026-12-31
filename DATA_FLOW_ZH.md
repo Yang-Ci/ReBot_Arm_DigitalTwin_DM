@@ -6,9 +6,9 @@
 
 | 层级 | 当前路径或地址 |
 | --- | --- |
-| 项目根目录 | `/home/robot/ReBot_Arm_DigitalTwin_DM` |
-| ROS 2 工作空间 | `/home/robot/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM` |
-| 网页控制台 | `/home/robot/ReBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM` |
+| 项目根目录 | `/home/robot/reBot_Arm_DigitalTwin_DM` |
+| ROS 2 工作空间 | `/home/robot/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM` |
+| 网页控制台 | `/home/robot/reBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM` |
 | Python SDK | `/home/robot/reBotArm_control_py` |
 | DM 电机配置 | `/home/robot/reBotArm_control_py/config/rebotarm_dm.yaml` |
 | DM 通信设备 | `/dev/ttyACM0` |
@@ -72,7 +72,7 @@ flowchart LR
 DM 真机控制器使用以下命令启动：
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 source scripts/source_rebotarm_env.sh
 ros2 launch rebotarm_bringup bringup.launch.py channel:=/dev/ttyACM0
 ```
@@ -340,7 +340,7 @@ reBotArmController + /dev/ttyACM0
 | 模式 | 执行端 | 是否连接真实电机 |
 | --- | --- | ---: |
 | DM 真机 | `reBotArmController` | 是，`/dev/ttyACM0` |
-| Fake Driver | `FakeReBotArmDriver` | 否 |
+| Fake Driver | `FakereBotArmDriver` | 否 |
 | MuJoCo | `rebotarm_mujoco` 节点 | 否，物理仿真 |
 | Three.js 网页 | 浏览器 | 否，只负责显示和交互 |
 

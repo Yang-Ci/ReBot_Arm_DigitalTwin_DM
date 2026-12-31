@@ -2,9 +2,9 @@
 """Demo 1: 正运动学 -- 已知关节角，求末端位姿
 
 不需要启动 ROS2 仿真，纯 MuJoCo Python 调用。
-自动检测 RS / DM 模型。
+只加载 B601-DM 机械臂本体。
 """
-import os
+from pathlib import Path
 import sys
 
 import mujoco
@@ -21,50 +21,37 @@ TEST_POSES = [
 
 
 def find_model():
-    """自动检测 RS 或 DM 模型文件路径。"""
+    """在本地工程和 ROS 安装目录中查找 DM 本体。"""
+    here = Path(__file__).resolve().parent
+    roots = [
+        here.parent / "reBot_Arm_description",
+        here / "install/rebotarm_description/share/rebotarm_description",
+    ]
     try:
         from ament_index_python.packages import get_package_share_directory
-
-        for pkg, fname, ver in [
-            ("rebotarm_mujoco_rs", "rs_arm.xml", "RS"),
-            ("rebotarm_mujoco", "rebotarm_b601_stl.xml", "DM"),
-        ]:
-            try:
-                share = get_package_share_directory(pkg)
-                path = os.path.join(share, "models", fname)
-                if os.path.isfile(path):
-                    return path, ver
-            except Exception:
-                pass
-    except ImportError:
+        roots.append(Path(get_package_share_directory("rebotarm_description")))
+    except (ImportError, LookupError):
         pass
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        ("install/rebotarm_mujoco/share/rebotarm_mujoco/models/rebotarm_b601_stl.xml", "DM"),
-        ("install/rebotarm_mujoco_rs/share/rebotarm_mujoco_rs/models/rs_arm.xml", "RS"),
-        ("rebotarm_ros2/install/rebotarm_mujoco_rs/share/rebotarm_mujoco_rs/models/rs_arm.xml", "RS"),
-    ]
-    for rel, ver in candidates:
-        p = os.path.join(script_dir, rel)
-        if os.path.isfile(p):
-            return p, ver
-
-    print("Error: 找不到模型文件，请先 source 工作空间环境。", file=sys.stderr)
-    sys.exit(1)
+    relative = Path("DM/mjcf/dm_arm.xml")
+    for root in roots:
+        path = root / relative
+        if path.is_file():
+            return str(path.resolve()), "DM"
+    sys.exit(f"未找到 B601-DM 模型，请检查 reBot_Arm_description/{relative} 或 ROS 工作区。")
 
 
 def main():
     xml_path, version = find_model()
-    print(f"模型: {version} ({os.path.basename(xml_path)})")
+    print(f"模型 {version}  {Path(xml_path).name}")
 
     model = mujoco.MjModel.from_xml_path(xml_path)
     data = mujoco.MjData(model)
 
-    tcp_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+    tcp = data.site("tcp")
 
     for i, angles in enumerate(TEST_POSES):
-        # 按关节名设置 qpos 地址，兼容 RS (nq=9) 和 DM (nq=29)
+        # 按关节名称设置六轴角度。
         for j, name in enumerate(ARM_JOINTS):
             jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
             if jid >= 0:
@@ -72,15 +59,8 @@ def main():
 
         mujoco.mj_forward(model, data)
 
-        if tcp_id >= 0:
-            pos = data.site_xpos[tcp_id]
-            mat = data.site_xmat[tcp_id].reshape(3, 3)
-        else:
-            bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "end_link")
-            if bid < 0:
-                bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "gripper_end")
-            pos = data.body(bid).xpos
-            mat = data.body(bid).xmat.reshape(3, 3)
+        pos = tcp.xpos
+        mat = tcp.xmat.reshape(3, 3)
 
         print(f"\n--- 姿态 {i + 1} ---")
         print(f"关节角: {angles}")

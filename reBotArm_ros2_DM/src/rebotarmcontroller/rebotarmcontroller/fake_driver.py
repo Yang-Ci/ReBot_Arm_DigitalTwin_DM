@@ -17,7 +17,7 @@ _GRIPPER_VISUAL_OPEN_M = 0.10
 _GRIPPER_HALF_VISUAL_SCALE = _GRIPPER_VISUAL_OPEN_M / (_GRIPPER_COMMAND_OPEN_M * 2.0)
 
 
-class FakeReBotArmDriver(Node):
+class FakereBotArmDriver(Node):
     def __init__(self) -> None:
         super().__init__("fake_rebotarm_driver")
 
@@ -306,7 +306,7 @@ class FakeReBotArmDriver(Node):
         delta = target - current
         if math.isclose(delta, 0.0, abs_tol=1e-9):
             return target
-        return current + FakeReBotArmDriver._clamp(delta, -max_step, max_step)
+        return current + FakereBotArmDriver._clamp(delta, -max_step, max_step)
 
     @staticmethod
     def _clamp(value: float, min_value: float, max_value: float) -> float:
@@ -315,7 +315,7 @@ class FakeReBotArmDriver(Node):
 
 def main(args=None) -> None:
     rclpy.init(args=args)
-    node = FakeReBotArmDriver()
+    node = FakereBotArmDriver()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

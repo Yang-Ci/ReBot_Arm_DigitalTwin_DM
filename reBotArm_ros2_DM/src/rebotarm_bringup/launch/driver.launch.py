@@ -33,7 +33,7 @@ def generate_launch_description():
                     [bringup_share, "config", "rebotarm_hardware.yaml"]
                 ),
             ),
-            DeclareLaunchArgument("model", default_value=""),
+            DeclareLaunchArgument("model", default_value="", choices=["", "dm", "DM"]),
             DeclareLaunchArgument("channel", default_value=""),
             DeclareLaunchArgument("joint_state_rate", default_value="100.0"),
             DeclareLaunchArgument("safe_home_max_vel", default_value="0.8"),

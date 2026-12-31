@@ -35,7 +35,8 @@ def generate_launch_description():
     model_arg = DeclareLaunchArgument(
         "model",
         default_value="dm",
-        description="Robot model to load: dm or rs",
+        choices=["dm", "DM"],
+        description="B601-DM robot model",
     )
 
     return LaunchDescription(
@@ -50,36 +51,14 @@ def generate_launch_description():
 
 def _launch_setup(context, *args, **kwargs):
     del args, kwargs
-    model = LaunchConfiguration("model").perform(context).strip().lower()
-    is_rs = model == "rs"
 
     moveit_config = (
         MoveItConfigsBuilder("rebotarm", package_name="rebotarm_moveit_config")
-        .robot_description(
-            file_path=(
-                "config/rebotarm_rs.urdf.xacro"
-                if is_rs
-                else "config/rebotarm.urdf.xacro"
-            )
-        )
-        .robot_description_semantic(
-            file_path="config/rebotarm_rs.srdf" if is_rs else "config/rebotarm.srdf"
-        )
+        .robot_description(file_path="config/rebotarm.urdf.xacro")
+        .robot_description_semantic(file_path="config/rebotarm.srdf")
         .robot_description_kinematics(file_path="config/kinematics.yaml")
-        .joint_limits(
-            file_path=(
-                "config/joint_limits_rs.yaml"
-                if is_rs
-                else "config/joint_limits.yaml"
-            )
-        )
-        .trajectory_execution(
-            file_path=(
-                "config/moveit_controllers_rs.yaml"
-                if is_rs
-                else "config/moveit_controllers.yaml"
-            )
-        )
+        .joint_limits(file_path="config/joint_limits.yaml")
+        .trajectory_execution(file_path="config/moveit_controllers.yaml")
         .planning_scene_monitor(
             publish_robot_description=True,
             publish_robot_description_semantic=True,
@@ -133,7 +112,7 @@ def _launch_setup(context, *args, **kwargs):
     ros2_controllers_path = os.path.join(
         get_package_share_directory("rebotarm_moveit_config"),
         "config",
-        "ros2_controllers_rs.yaml" if is_rs else "ros2_controllers.yaml",
+        "ros2_controllers.yaml",
     )
     ros2_control_node = Node(
         package="controller_manager",

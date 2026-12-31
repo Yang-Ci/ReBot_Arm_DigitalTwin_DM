@@ -1,13 +1,29 @@
 # reBot Arm B601-DM Web Simulator
 
 Web simulator for the ROS2 reBot Arm B601-DM model. In this repository it is
-part of a monorepo and reads the URDF and arm meshes from the sibling ROS2
-workspace; this directory is not a self-contained standalone package.
+part of a monorepo and reads the URDF and arm meshes from `../reBot_Arm_description/DM/`. Keep both directories together.
 
 The console loads all six arm joints, both fingers and the pinion from the DM
 URDF. J7 represents total jaw opening from 0 to 100 mm. The server builds a
 compressed visual mesh bundle on demand and supports individual STL requests.
 The browser keeps saved poses locally, separately from RS poses.
+
+## DM appearance
+
+The Web client uses the DM v1.1 STEP surfaces and the same 13 material names
+as the ROS URDF and MuJoCo model. The lettering is part of the arm mesh.
+A local reflection environment lights the metal finishes. Surface normals
+follow curved parts while keeping the edges of the milled plates sharp.
+No external textures or lighting services are required.
+
+## Optional wrist camera
+
+Keep `../reBot_Arm_description/Camera/` alongside `DM/`. The page starts with no
+wrist camera. Use **Layers → Wrist camera** to preview the D405, D435i,
+Gemini 2 or UVC32 assembly. Offline previews render the simulated view locally.
+When the DM simulation reports its current selection, the same control requests
+a change and shows the MuJoCo stream once the simulation confirms the model.
+Select **No camera** to remove the assembly and close its preview.
 
 ## Run
 
@@ -86,7 +102,7 @@ On Ubuntu 24.04 + ROS2 Jazzy, start the ROS side:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 colcon build --symlink-install
 source install/setup.bash
 ros2 launch rebotarm_bringup fake_bringup.launch.py
@@ -96,7 +112,7 @@ In another Ubuntu terminal, start rosbridge:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM/install/setup.bash
+source ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM/install/setup.bash
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090 address:=0.0.0.0
 ```
 
@@ -105,8 +121,8 @@ From Windows, open the simulator and click `连接 ROS`. Keep `允许网页向�
 The simulator reads the ROS2 model from:
 
 ```text
-../reBotArm_ros2_DM/src/rebotarm_bringup/description/urdf/ReBot_Arm_DM.urdf
-../reBotArm_ros2_DM/src/rebotarm_bringup/description/meshes
+../reBot_Arm_description/DM/urdf/reBot_Arm_DM.urdf
+../reBot_Arm_description/DM/meshes
 ```
 
 ## Motion and feedback

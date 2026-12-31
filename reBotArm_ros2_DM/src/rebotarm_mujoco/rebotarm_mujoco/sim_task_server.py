@@ -104,8 +104,8 @@ class MujocoSimTaskServer(Node):
 
         self.model_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("model_path").value or ""),
-            "models",
-            "rebotarm_b601_colored.xml",
+            "mjcf",
+            "dm_grasp_scene.xml",
         )
         joint_map_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("joint_map_file").value or ""),

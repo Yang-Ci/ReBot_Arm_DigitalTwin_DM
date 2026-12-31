@@ -27,7 +27,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "model_path",
                 default_value=PathJoinSubstitution(
-                    [mujoco_share, "models", "rebotarm_b601_colored.xml"]
+                    [FindPackageShare("rebotarm_description"), "DM", "mjcf", "dm_grasp_scene.xml"]
                 ),
             ),
             DeclareLaunchArgument(

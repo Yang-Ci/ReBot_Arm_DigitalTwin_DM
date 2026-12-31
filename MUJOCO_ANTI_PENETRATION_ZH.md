@@ -39,8 +39,9 @@
 
 ## 主要文件
 
-- `reBotArm_ros2_DM/src/rebotarm_mujoco/models/rebotarm_b601_colored.xml`
-- `reBotArm_ros2_DM/src/rebotarm_bringup/description/meshes/*_finger_{front,mid,rear}.stl`
+- `reBot_Arm_description/DM/mjcf/dm_arm.xml`
+- `reBot_Arm_description/DM/mjcf/dm_grasp_scene.xml`
+- `reBot_Arm_description/DM/meshes/collision/*_finger_{front,mid,rear}.stl`
 - `reBotArm_ros2_DM/src/rebotarm_agent/rebotarm_agent/rebotarm_mcp_server.py`
 - `reBotArm_simulator-DM/public/js/ros/rebot-ros-ui.js`
 
@@ -49,6 +50,6 @@
 ```bash
 cd reBotArm_ros2_DM
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select rebotarm_mujoco rebotarm_agent
+colcon build --packages-select rebotarm_description rebotarm_mujoco rebotarm_agent
 ./scripts/start_rebot_mujoco_all.sh
 ```

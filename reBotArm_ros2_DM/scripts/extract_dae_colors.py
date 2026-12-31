@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-MESH_DIR = ROOT / "src" / "rebotarm_bringup" / "description" / "meshes"
+MESH_DIR = ROOT.parent / "reBot_Arm_description/DM/meshes/visual"
 
 NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
 

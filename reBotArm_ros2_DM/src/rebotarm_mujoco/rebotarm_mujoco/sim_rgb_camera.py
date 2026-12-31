@@ -15,6 +15,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
+from .wrist_control import WristControl
 from .real2sim_sync import (
     sync_gripper_mimics,
     JointMapping,
@@ -54,7 +55,7 @@ class MujocoSimRgbCamera(Node):
         self.declare_parameter("camera_name", "overhead_rgb")
         self.declare_parameter("image_topic", "")
         self.declare_parameter("camera_info_topic", "")
-        self.declare_parameter("frame_id", "overhead_rgb_frame")
+        self.declare_parameter("frame_id", "")
         self.declare_parameter("width", 320)
         self.declare_parameter("height", 240)
         self.declare_parameter("publish_hz", 8.0)
@@ -116,8 +117,8 @@ class MujocoSimRgbCamera(Node):
 
         self.model_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("model_path").value or ""),
-            "models",
-            "rebotarm_b601_colored.xml",
+            "mjcf",
+            "dm_grasp_scene.xml",
         )
         joint_map_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("joint_map_file").value or ""),
@@ -127,6 +128,15 @@ class MujocoSimRgbCamera(Node):
 
         self.model = MujocoReal2Sim._load_mujoco_model(self.model_path)
         self.data = mujoco.MjData(self.model)
+        self.wrist = WristControl(self, follower=True)
+        self.wrist_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "wrist_rgb")
+        self.wrist_image_pub = self.wrist_info_pub = None
+        # Render both streams from the same joint and object state. Keep the
+        # existing overhead feed and color detector independent of the wrist.
+        if self.camera_name == "overhead_rgb" and self.wrist.rig is not None:
+            prefix = f"/{namespace}/mujoco/wrist_rgb"
+            self.wrist_image_pub = self.create_publisher(Image, prefix + "/image_raw", qos_profile_sensor_data)
+            self.wrist_info_pub = self.create_publisher(CameraInfo, prefix + "/camera_info", qos_profile_sensor_data)
         self.joint_map = MujocoReal2Sim._load_joint_map(joint_map_path)
         self.qpos_targets = self._build_qpos_targets()
         self.camera_id = mujoco.mj_name2id(
@@ -136,6 +146,12 @@ class MujocoSimRgbCamera(Node):
         )
         if self.camera_id < 0:
             raise RuntimeError(f"camera {self.camera_name!r} was not found in {self.model_path}")
+        # The TCP debug sphere sits between the fingers in wrist images.
+        # Only the camera node's private model is affected.
+        if self.camera_name.startswith("wrist_"):
+            tcp = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp")
+            if tcp >= 0:
+                self.model.site_rgba[tcp, 3] = 0.0
         self.target_mocap_id = self._find_mocap_id(self.target_body_name)
         self.target_mat_id = mujoco.mj_name2id(
             self.model,
@@ -483,6 +499,9 @@ class MujocoSimRgbCamera(Node):
             self._target_pose_monotonic = self.get_clock().now().nanoseconds * 1e-9
 
     def _render_timer(self) -> None:
+        mounted = self.wrist.rig is not None and self.wrist.rig.active != "none"
+        if self.camera_name == "wrist_rgb" and self.wrist.rig is not None and not mounted:
+            return
         renderer = self._ensure_renderer()
         if renderer is None:
             return
@@ -512,24 +531,36 @@ class MujocoSimRgbCamera(Node):
         if self._update_virtual_grasp():
             sync_gripper_mimics(self.model, self.data)
             mujoco.mj_forward(self.model, self.data)
-        renderer.update_scene(self.data, camera=self.camera_name)
-        rgb = np.ascontiguousarray(renderer.render())
         stamp = self.get_clock().now().to_msg()
+        self._publish_view(renderer, stamp, self.camera_id, self.frame_id, self.image_pub, self.camera_info_pub)
+        if (mounted and self.wrist_image_pub is not None
+                and (self.wrist_image_pub.get_subscription_count() or self.wrist_info_pub.get_subscription_count())):
+            self._publish_view(renderer, stamp, self.wrist_id, "wrist_rgb_frame",
+                               self.wrist_image_pub, self.wrist_info_pub)
 
-        image_msg = Image()
-        image_msg.header.stamp = stamp
-        image_msg.header.frame_id = self.frame_id
-        image_msg.height = self.height
-        image_msg.width = self.width
-        image_msg.encoding = "rgb8"
-        image_msg.is_bigendian = 0
-        image_msg.step = self.width * 3
-        image_msg.data = rgb.tobytes()
-
-        info_msg = self._camera_info(stamp)
-
-        self.image_pub.publish(image_msg)
-        self.camera_info_pub.publish(info_msg)
+    def _publish_view(self, renderer, stamp, camera_id, frame_id, image_pub, info_pub):
+        # The TCP debug dot should not obscure the gap between the fingertips.
+        tcp = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp") if camera_id == self.wrist_id else -1
+        if tcp >= 0:
+            alpha = self.model.site_rgba[tcp, 3]
+            self.model.site_rgba[tcp, 3] = 0.0
+        try:
+            renderer.update_scene(self.data, camera=camera_id)
+            rgb = np.ascontiguousarray(renderer.render())
+        finally:
+            if tcp >= 0:
+                self.model.site_rgba[tcp, 3] = alpha
+        image = Image()
+        image.header.stamp = stamp
+        image.header.frame_id = frame_id
+        image.height = self.height
+        image.width = self.width
+        image.encoding = "rgb8"
+        image.is_bigendian = 0
+        image.step = self.width * 3
+        image.data = rgb.tobytes()
+        image_pub.publish(image)
+        info_pub.publish(self._camera_info(stamp, camera_id, frame_id))
 
     def _set_target_visible(self, visible: bool) -> None:
         if self._target_visible == visible:
@@ -682,16 +713,16 @@ class MujocoSimRgbCamera(Node):
             return None
         return self._renderer
 
-    def _camera_info(self, stamp) -> CameraInfo:
+    def _camera_info(self, stamp, camera_id, frame_id) -> CameraInfo:
         info = CameraInfo()
         info.header.stamp = stamp
-        info.header.frame_id = self.frame_id
+        info.header.frame_id = frame_id
         info.height = self.height
         info.width = self.width
         info.distortion_model = "plumb_bob"
         info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
 
-        fovy_rad = math.radians(float(self.model.cam_fovy[self.camera_id]))
+        fovy_rad = math.radians(float(self.model.cam_fovy[camera_id]))
         fy = self.height / (2.0 * math.tan(fovy_rad / 2.0))
         fx = fy
         cx = (self.width - 1.0) / 2.0

@@ -20,7 +20,7 @@ setup(
     entry_points={
         "console_scripts": [
             "reBotArmController = rebotarmcontroller.rebotarm_controller:main",
-            "FakeReBotArmDriver = rebotarmcontroller.fake_driver:main",
+            "FakereBotArmDriver = rebotarmcontroller.fake_driver:main",
             "GravityCompensation = rebotarmcontroller.examples.gravity_compensation:main",
             "GripperControl = rebotarmcontroller.examples.gripper_control:main",
             "MoveTo = rebotarmcontroller.examples.move_to:main",

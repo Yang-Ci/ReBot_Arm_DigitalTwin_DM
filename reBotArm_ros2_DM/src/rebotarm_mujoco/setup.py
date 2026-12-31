@@ -2,9 +2,6 @@ from glob import glob
 from setuptools import find_packages, setup
 
 package_name = "rebotarm_mujoco"
-mesh_files = glob("../rebotarm_bringup/description/meshes/*.STL") + glob(
-    "../rebotarm_bringup/description/meshes/*.stl"
-)
 
 setup(
     name=package_name,
@@ -15,9 +12,6 @@ setup(
         (f"share/{package_name}", ["package.xml"]),
         (f"share/{package_name}/launch", glob("launch/*.launch.py")),
         (f"share/{package_name}/config", glob("config/*.yaml")),
-        (f"share/{package_name}/models", glob("models/*.xml") + ["models/SOURCE_LICENSE.txt"]),
-        (f"share/{package_name}/models/contacts", glob("models/contacts/*.xml")),
-        (f"share/{package_name}/meshes", mesh_files),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

@@ -1,32 +1,30 @@
 #!/usr/bin/env python3
-"""Generate the shared RViz/MuJoCo coloured gripper visual meshes.
+"""Refresh DM gripper visuals without merging fixed and rotating parts.
 
-The source binary STL files contain four contiguous CAD solids per finger.
-The rack-and-pinion mechanism crosses the racks, so each moving finger visual
-uses its own body solids and the rack geometry from the opposite source STL.
-Collision meshes are intentionally not generated or changed here.
+Without --upstream, restore the four original contact components of each
+finger from its packaged full-finger STL. Pass --upstream /path/to/DM to
+refresh STEP details and phased pinion meshes from the official export.
 """
 
 from __future__ import annotations
 
-import struct
+import argparse
 from pathlib import Path
+import shutil
+import struct
+from xml.etree import ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MESH_DIR = ROOT / "src" / "rebotarm_bringup" / "description" / "meshes"
+MESH_DIR = ROOT.parent / "reBot_Arm_description/DM/meshes/visual"
 
-BASE_RANGES = {
-    "seeed_yellow": [("gripper_base.stl", 0, 6734)],
-    "metal": [("gripper_base.stl", 6734, 2628)],
-    "hardware_black": [("gripper_base.stl", 9362, 2484)],
-}
-
+# The DM split-contact exporter already associates each crossed rack with its
+# own finger. The raw pre-split CAD export had a different order.
 FINGER_RANGES = {
-    "finger_black": (2148, 1142),
-    "travel_stop_yellow": (3290, 1080),
-    "carriage_grey": (4370, 400),
-    "rack_metal": (0, 2148),
+    "finger_black": (0, 1142),
+    "carriage_grey": (1142, 400),
+    "travel_stop_yellow": (1542, 1080),
+    "rack_metal": (2622, 2148),
 }
 
 
@@ -58,33 +56,30 @@ def take(records: list[bytes], start: int, count: int) -> list[bytes]:
 
 
 def main() -> None:
-    source = {
-        name: read_binary_stl(MESH_DIR / name)
-        for name in ("gripper_base.stl", "left_finger.stl", "right_finger.stl")
-    }
-
-    for finish, ranges in BASE_RANGES.items():
-        triangles: list[bytes] = []
-        for source_name, start, count in ranges:
-            triangles.extend(take(source[source_name], start, count))
-        write_binary_stl(
-            MESH_DIR / f"colored_gripper_base_{finish}.stl",
-            triangles,
-            f"gripper base {finish}",
-        )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--upstream", type=Path, help="Seeed reBot_Arm_description/DM")
+    args = parser.parse_args()
+    if args.upstream:
+        robot = ET.parse(args.upstream / "urdf/reBot_Arm_DM.urdf")
+        for link in ("end_link", "finger_left_link", "finger_right_link", "gripper_pinion"):
+            for mesh in robot.findall(f"link[@name='{link}']/visual/geometry/mesh"):
+                source = (args.upstream / "urdf" / mesh.get("filename")).resolve()
+                if not source.is_relative_to((args.upstream / "meshes").resolve()):
+                    raise ValueError(f"Invalid mesh path: {source}")
+                shutil.copyfile(source, MESH_DIR / source.name)
+        return
 
     for side in ("left", "right"):
-        body_source = source[f"{side}_finger.stl"]
-        opposite = "right" if side == "left" else "left"
-        rack_source = source[f"{opposite}_finger.stl"]
-
+        source = MESH_DIR.parent / "collision" / f"{side}_finger.stl"
+        records = read_binary_stl(source)
+        if len(records) != 4770 or not source.read_bytes().startswith(b"B601-DM finger with its own crossed rack"):
+            raise ValueError(f"Unrecognized finger layout: {source}")
         for finish, (start, count) in FINGER_RANGES.items():
-            records = rack_source if finish == "rack_metal" else body_source
-            write_binary_stl(
-                MESH_DIR / f"colored_{side}_finger_{finish}.stl",
-                take(records, start, count),
-                f"{side} finger {finish}",
-            )
+            folder = MESH_DIR.parent / "collision" if finish == "travel_stop_yellow" else MESH_DIR
+            path = folder / f"colored_{side}_finger_{finish}.stl"
+            triangles = take(records, start, count)
+            if not path.exists() or path.read_bytes()[84:] != b"".join(triangles):
+                write_binary_stl(path, triangles, f"{side} finger {finish}")
 
 
 if __name__ == "__main__":

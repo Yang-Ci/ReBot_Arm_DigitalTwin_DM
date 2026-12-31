@@ -127,6 +127,17 @@ def _load_ros_hardware_config(
     return model_name, merged
 
 
+def _dm_urdf_path() -> Path:
+    relative = Path("DM/urdf/reBot_Arm_DM.urdf")
+    try:
+        installed = Path(get_package_share_directory("rebotarm_description")) / relative
+        if installed.is_file():
+            return installed
+    except PackageNotFoundError:
+        pass
+    return _workspace_root().parent / "reBot_Arm_description" / relative
+
+
 def _resolve_package_urdf(data: dict[str, Any]) -> None:
     """Resolve a package:// URDF URI before passing config to the SDK."""
     value = str(data.get("urdf_path", ""))
@@ -139,7 +150,10 @@ def _resolve_package_urdf(data: dict[str, Any]) -> None:
     if not separator or not package_name or not relative_path:
         raise ValueError(f"invalid package URDF URI: {value}")
 
-    resolved = Path(get_package_share_directory(package_name)) / relative_path
+    if value == "package://rebotarm_description/DM/urdf/reBot_Arm_DM.urdf":
+        resolved = _dm_urdf_path()
+    else:
+        resolved = Path(get_package_share_directory(package_name)) / relative_path
     if not resolved.is_file():
         raise FileNotFoundError(f"package URDF not found: {resolved}")
     data["urdf_path"] = str(resolved)

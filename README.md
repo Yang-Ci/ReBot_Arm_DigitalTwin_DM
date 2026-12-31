@@ -1,4 +1,4 @@
-# ReBot Arm Digital Twin & Control Stack — B601-DM
+# reBot Arm Digital Twin & Control Stack — B601-DM
 
 > 中文文档：[README_zh.md](./README_zh.md)
 
@@ -8,16 +8,18 @@ This repository covers the full software stack: arm ROS 2 interface, real-robot 
 
 ## DM model and tool frames
 
-The URDF, meshes and MuJoCo scenes follow [Seeed reBot-DevArm DM at a5dc7d8](https://github.com/Seeed-Projects/reBot-DevArm/tree/a5dc7d8b2c822d90ede0bb0dd4796822a998216d/Rebot_Arm_description/DM). ROS 2, MoveIt and the [web console](./reBotArm_simulator-DM/README.md) share the description. Gripper commands specify the full 0–100 mm opening. The pinion follows the left finger.
+The URDF, meshes and MuJoCo scene use [the shared DM model](https://github.com/Yang-Ci/reBot_Arm_description/blob/5fab472592feef003388ba0cb098b778276b48e4/DM/README.md). ROS 2, MoveIt and the [web console](./reBotArm_simulator-DM/README.md) share the description. Gripper commands specify the full 0–100 mm opening. The pinion follows the left finger.
 
-**Check saved Cartesian targets before reuse.** MoveIt `gripper_tcp` and the full MuJoCo models' `tcp` now coincide with `end_link`. For targets recorded at the previous −105 mm offset, use MuJoCo's `tcp_legacy` or translate the target by +105 mm along its own X axis. Joint angles require no conversion. The simulated grasp example uses `grasp_center` at local X = −32 mm.
+[`dm_arm.xml`](reBot_Arm_description/DM/mjcf/dm_arm.xml) defines the colored robot and seven motors. The [DM twin loader](reBotArm_ros2_DM/src/rebotarm_mujoco/rebotarm_mujoco/wrist_cameras.py) starts without a wrist camera. Choose a model in **Layers → Wrist camera** or press **C** in MuJoCo to switch the housing, mount, contacts and wrist image together. [`dm_grasp_scene.xml`](reBot_Arm_description/DM/mjcf/dm_grasp_scene.xml) includes the arm and adds the table, objects, IK target and overhead camera. ROS 2 defaults to the complete scene. The forward kinematics demo loads the arm alone. Torque and grasp controllers still use `qfrc_applied` with motor commands held at zero. See [controls and cameras](reBotArm_ros2_DM/src/rebotarm_mujoco/README.md#model-and-controls).
+
+**Check saved Cartesian targets before reuse.** MoveIt `gripper_tcp` and MuJoCo `tcp` now coincide with `end_link`. For targets recorded at the previous −105 mm offset, use MuJoCo's `tcp_legacy` or translate the target by +105 mm along its own X axis. Joint angles require no conversion. The simulated grasp example uses `grasp_center` at local X = −32 mm.
 
 The hardware driver stretches fast `FollowJointTrajectory` segments to 0.60 rad/s per joint and preserves pauses. The console adjusts teaching replay gripper timing accordingly. Successful homing requires all six joint readings to be within 0.03 rad of zero.
 
-With MuJoCo and NumPy installed, run this from the repository root. Omit the option and path to check the local model alone.
+With MuJoCo and NumPy installed, run this from the repository root. Point `--upstream` to the matching DM directory containing both MJCF files, or omit it to check the local package alone.
 
 ```bash
-python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-DevArm/Rebot_Arm_description/DM
+python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot_Arm_description/DM
 ```
 
 ## Hardware Requirements
@@ -46,8 +48,8 @@ python3 reBotArm_ros2_DM/scripts/check_dm_model.py --upstream /path/to/reBot-Dev
 | Contents | Location | Description |
 | --- | --- | --- |
 | ROS 2 packages (7) | `reBotArm_ros2_DM/src/` | msgs, controller, bringup, mujoco, agent |
-| URDF + STL meshes | `rebotarm_bringup/description/` | Arm model files |
-| MuJoCo models | `rebotarm_mujoco/models/` | STL / kinematics XML |
+| URDF + STL meshes | `reBot_Arm_description/DM/` | Arm model files |
+| MuJoCo models | `reBot_Arm_description/DM/mjcf/` | Arm [`dm_arm.xml`](reBot_Arm_description/DM/mjcf/dm_arm.xml) · Grasp scene [`dm_grasp_scene.xml`](reBot_Arm_description/DM/mjcf/dm_grasp_scene.xml) |
 | Web frontend | `reBotArm_simulator-DM/` | Three.js + HTML/CSS/JS |
 | Launch scripts | `reBotArm_ros2_DM/scripts/` | One-click launch |
 
@@ -115,7 +117,7 @@ Directory structure after install:
 `setup.sh` automates venv creation (`--system-site-packages`), Python dependency installation, `tf_transformations` extraction, import verification, and `colcon build`:
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM
+cd ~/reBot_Arm_DigitalTwin_DM
 ./setup.sh
 ```
 
@@ -129,14 +131,16 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 ├─ setup.sh                         Idempotent one-click install and version check
 ├─ rebotarm                         Unified start/stop/status/diagnostic entry
 ├─ requirements.txt                 Python dependency version ranges
-├─ reBotArm_ros2_DM/    ROS 2 workspace
+├─ reBot_Arm_description/           DM model and shared wrist views
+├─ reBotArm_ros2_DM/                ROS 2 workspace
 │  ├─ scripts/                      One-click launch scripts
 │  ├─ third_party/                  reBotArm_control_py SDK for fresh installs
 │  ├─ .venv/                        Project Python venv (created by setup.sh)
 │  └─ src/
 │     ├─ rebotarm_msgs/             Custom msg/srv/action
 │     ├─ rebotarmcontroller/        Real-robot driver, Fake Driver, hardware manager
-│     ├─ rebotarm_bringup/          URDF, STL, launch, motor config
+│     ├─ rebotarm_description/      Installs arm and wrist assets
+│     ├─ rebotarm_bringup/          Launch files and motor config
 │     ├─ rebotarm_mujoco/           MuJoCo sim, IK, camera, vision
 │     ├─ rebotarm_moveit_config/   MoveIt motion planning config
 │     ├─ rebotarm_moveit_demos/    MoveIt demos (draw square, pick & place)
@@ -160,8 +164,8 @@ cd ~/ReBot_Arm_DigitalTwin_DM
 ### One-Click Install After Clone (Recommended)
 
 ```bash
-git clone https://github.com/Yang-Ci/ReBot_Arm_DigitalTwin_DM.git
-cd ReBot_Arm_DigitalTwin_DM
+git clone https://github.com/Yang-Ci/reBot_Arm_DigitalTwin_DM.git
+cd reBot_Arm_DigitalTwin_DM
 ./setup.sh
 ./rebotarm doctor
 ```
@@ -179,7 +183,7 @@ On cold start, DM validates joint feedback, enables the drives and holds the pos
 `DM_HOLD_ONLY` means a reading is within feedback tolerance but outside the command range. The arm holds the measured pose and rejects motion, homing and gravity-mode requests. Support and disable the arm, verify the pose and calibration, then re-enable within the command range.
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM
+cd ~/reBot_Arm_DigitalTwin_DM
 ./rebotarm start all
 ```
 
@@ -199,7 +203,7 @@ To launch individual components separately, use the following commands.
 Source the environment before all commands (auto-sourced by the unified entry):
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 source scripts/source_rebotarm_env.sh
 ```
 
@@ -233,7 +237,7 @@ ros2 service call /rebotarm/safe_home std_srvs/srv/Trigger   # Safe home
 **Terminal 2 — rosbridge:**
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_ros2_DM
 source scripts/source_rebotarm_env.sh
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090
 ```
@@ -241,7 +245,7 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9090
 **Terminal 3 — Web server:**
 
 ```bash
-cd ~/ReBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM
+cd ~/reBot_Arm_DigitalTwin_DM/reBotArm_simulator-DM
 cp .env.example .env   # First use: copy env template
 # Edit .env, change localhost to your VM IP (e.g. ws://192.168.x.x:9090)
 node server.js

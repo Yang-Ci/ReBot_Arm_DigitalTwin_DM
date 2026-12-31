@@ -20,6 +20,9 @@ from .real2sim_sync import JointMapping, MujocoReal2Sim
 _ARM_JOINTS = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 
 
+from .wrist_control import WristControl
+
+
 @dataclass(frozen=True)
 class TorqueJoint:
     ros: str
@@ -83,8 +86,8 @@ class MujocoTorqueControl(Node):
 
         self.model_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("model_path").value or ""),
-            "models",
-            "rebotarm_b601_colored.xml",
+            "mjcf",
+            "dm_grasp_scene.xml",
         )
         joint_map_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("joint_map_file").value or ""),
@@ -122,6 +125,7 @@ class MujocoTorqueControl(Node):
         self._last_compare_log = 0.0
         self._warned_missing_compare: set[str] = set()
         self._viewer = None
+        self.wrist = WristControl(self)
         self._sdk_gravity = self._load_sdk_gravity() if self.sdk_compare_enabled else None
 
         self.sim_pub = self.create_publisher(
@@ -265,7 +269,9 @@ class MujocoTorqueControl(Node):
     def _open_viewer_window(self) -> None:
         import mujoco.viewer
 
-        self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        self._viewer = mujoco.viewer.launch_passive(
+            self.model, self.data, key_callback=self.wrist.key_callback
+        )
         self._viewer.sync()
 
     def _target_callback(self, msg: JointState) -> None:
@@ -396,6 +402,8 @@ class MujocoTorqueControl(Node):
             if self.torque_limit > 0.0:
                 np.clip(tau, -self.torque_limit, self.torque_limit, out=tau)
 
+            # This controller applies forces directly. Ignore any viewer motor inputs.
+            self.data.ctrl[:] = 0.0
             self.data.qfrc_applied[:] = 0.0
             for index, joint in enumerate(self.joints):
                 self.data.qfrc_applied[joint.dof_addr] = joint.ros_to_mujoco_tau(tau[index])

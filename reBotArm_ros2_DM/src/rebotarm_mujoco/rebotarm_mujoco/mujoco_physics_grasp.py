@@ -21,6 +21,9 @@ from .real2sim_sync import JointMapping, MujocoReal2Sim, _DEFAULT_GRASP_OBJECTS
 _CONTROLLED_ROS_JOINTS = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "finger_left")
 
 
+from .wrist_control import WristControl
+
+
 @dataclass(frozen=True)
 class PhysicsJoint:
     ros: str
@@ -81,8 +84,8 @@ class MujocoPhysicsGrasp(Node):
 
         self.model_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("model_path").value or ""),
-            "models",
-            "rebotarm_b601_colored.xml",
+            "mjcf",
+            "dm_grasp_scene.xml",
         )
         joint_map_path = MujocoReal2Sim._resolve_package_path(
             str(self.get_parameter("joint_map_file").value or ""),
@@ -119,6 +122,7 @@ class MujocoPhysicsGrasp(Node):
         self._target_qd = np.zeros(len(self.joints), dtype=np.float64)
         self._last_tau = np.zeros(len(self.joints), dtype=np.float64)
         self._viewer = None
+        self.wrist = WristControl(self)
 
         self.sim_pub = self.create_publisher(JointState, self.sim_topic, qos_profile_sensor_data)
         self.object_pub = self.create_publisher(String, self.object_states_topic, 10)
@@ -209,7 +213,9 @@ class MujocoPhysicsGrasp(Node):
     def _open_viewer_window(self) -> None:
         import mujoco.viewer
 
-        self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        self._viewer = mujoco.viewer.launch_passive(
+            self.model, self.data, key_callback=self.wrist.key_callback
+        )
         self._viewer.sync()
 
     def _target_callback(self, msg: JointState) -> None:
@@ -237,6 +243,8 @@ class MujocoPhysicsGrasp(Node):
                 target_q = self._target_q.copy()
                 target_qd = self._target_qd.copy()
 
+            # This controller applies forces directly. Ignore any viewer motor inputs.
+            self.data.ctrl[:] = 0.0
             self.data.qfrc_applied[:] = 0.0
             mujoco.mj_forward(self.model, self.data)
             for index, joint in enumerate(self.joints):

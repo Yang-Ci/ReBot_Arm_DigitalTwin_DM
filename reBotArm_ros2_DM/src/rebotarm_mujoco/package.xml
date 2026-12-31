@@ -8,6 +8,7 @@
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rebotarm_description</exec_depend>
 
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>control_msgs</exec_depend>
@@ -18,6 +19,7 @@
   <exec_depend>python3-tk</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>rebotarm_bringup</exec_depend>
   <exec_depend>rebotarm_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

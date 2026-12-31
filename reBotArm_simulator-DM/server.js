@@ -32,11 +32,11 @@ const USE_HTTPS = process.env.HTTPS === '1';
 const PORT = Number(process.env.PORT || (USE_HTTPS ? 3443 : 3001));
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const BRINGUP_DIR = path.resolve(
-  path.join(ROOT, '..', 'reBotArm_ros2_DM', 'src', 'rebotarm_bringup')
-);
-const URDF_FILE = path.join(BRINGUP_DIR, 'description', 'urdf', 'ReBot_Arm_DM.urdf');
-const MESHES_DIR = path.join(BRINGUP_DIR, 'description', 'meshes');
+const DESCRIPTION_DIR = path.resolve(ROOT, '../reBot_Arm_description/DM');
+const CAMERA_DIR = path.join(DESCRIPTION_DIR, '..', 'Camera');
+const URDF_FILE = path.join(DESCRIPTION_DIR, 'urdf', 'reBot_Arm_DM.urdf');
+const MESHES_DIR = path.join(DESCRIPTION_DIR, 'meshes', 'visual');
+const COLLISION_DIR = path.join(DESCRIPTION_DIR, 'meshes', 'collision');
 const DEFAULT_KEY_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.key');
 const DEFAULT_CERT_FILE = path.join(ROOT, '.certs', 'rebotarm-local-server.crt');
 
@@ -53,6 +53,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.stl': 'model/stl',
   '.STL': 'model/stl',
+  '.dae': 'model/vnd.collada+xml',
   '.urdf': 'application/xml; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8'
 };
@@ -139,15 +140,23 @@ function sendFile(res, filePath) {
 
 function safePublicPath(urlPath) {
   const cleanPath = decodeURIComponent(urlPath.split('?')[0]);
-  const relative = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
-  const filePath = path.resolve(path.join(PUBLIC_DIR, relative));
-  if (!filePath.startsWith(PUBLIC_DIR)) return null;
+  const prefix = '/models/wrist-cameras/';
+  const camera = cleanPath.startsWith(prefix);
+  const base = camera ? CAMERA_DIR : PUBLIC_DIR;
+  const relative = camera ? cleanPath.slice(prefix.length) :
+    (cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, ''));
+  const filePath = path.resolve(base, relative);
+  if (!filePath.startsWith(base + path.sep)) return null;
   return filePath;
 }
 
 function sendMesh(res, filename) {
   const safeName = path.basename(filename);
-  sendFile(res, path.join(MESHES_DIR, safeName));
+  if (!/^[\w.-]+\.stl$/i.test(safeName)) return send(res, 404, 'Mesh not found');
+  const visual = path.join(MESHES_DIR, safeName);
+  // Older clients request just the basename, including the full-link collision STLs.
+  const collision = filename.startsWith('collision/') || !fs.existsSync(visual);
+  sendFile(res, collision ? path.join(COLLISION_DIR, safeName) : visual);
 }
 
 function getLanAddresses() {
@@ -209,11 +218,15 @@ function requestHandler(req, res) {
   }
 
   if (urlPath === '/api/urdf') {
-    sendFile(res, URDF_FILE);
+    fs.readFile(URDF_FILE, 'utf8', (error, xml) => {
+      if (error) return send(res, 404, 'URDF not found');
+      send(res, 200, xml.replaceAll('../meshes/', 'package://rebotarm_description/DM/meshes/'),
+        MIME_TYPES['.xml']);
+    });
     return;
   }
 
-  const meshMatch = urlPath.match(/^\/api\/(?:description\/)?meshes\/(.+)$/);
+  const meshMatch = urlPath.match(/^\/api\/(?:(?:DM|description)\/)?meshes\/(.+)$/);
   if (meshMatch) {
     sendMesh(res, meshMatch[1]);
     return;
@@ -405,7 +418,7 @@ server.listen(PORT, process.env.REBOTARM_WEB_HOST, () => {
   console.log(`  Local: ${protocol}://localhost:${PORT}`);
   lanAddresses.forEach((address) => console.log(`  LAN:   ${protocol}://${address}:${PORT}`));
   console.log(`  URDF:  ${protocol}://localhost:${PORT}/api/urdf`);
-  console.log(`  Mesh:  ${protocol}://localhost:${PORT}/api/description/meshes/base_link.STL`);
+  console.log(`  Mesh:  ${protocol}://localhost:${PORT}/api/DM/meshes/collision/base_link.STL`);
   console.log('----------------------------------------');
   console.log(`  URDF file: ${URDF_FILE}`);
   console.log(`  Mesh dir:  ${MESHES_DIR}`);

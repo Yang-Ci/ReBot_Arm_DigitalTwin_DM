@@ -10,9 +10,12 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 source "${SCRIPT_DIR}/source_rebotarm_env.sh"
 
 ROSBRIDGE_PORT="${ROSBRIDGE_PORT:-9090}"
-REAL2SIM_MODEL="${REAL2SIM_MODEL:-colored}"
-export REAL2SIM_MODEL
 MUJOCO_GRASP_MODE="${MUJOCO_GRASP_MODE:-physics}"
+WRIST_MODEL="${REBOTARM_WRIST_CAMERA_MODEL:-none}"
+case "$WRIST_MODEL" in
+  none|d405|d435i|gemini2|uvc32) ;;
+  *) printf 'Unknown wrist camera model: %s\n' "$WRIST_MODEL" >&2; exit 2 ;;
+esac
 MUJOCO_PHYSICS_JOINT_TOPIC="${MUJOCO_PHYSICS_JOINT_TOPIC:-/rebotarm/mujoco/physics_joint_states}"
 MUJOCO_OBJECT_STATES_TOPIC="${MUJOCO_OBJECT_STATES_TOPIC:-/rebotarm/mujoco/object_states}"
 SIM_IK_TOLERANCE="${SIM_IK_TOLERANCE:-0.004}"
@@ -192,12 +195,12 @@ start_process "fake bringup" \
 
 if [[ "${MUJOCO_GRASP_MODE}" == "physics" ]]; then
   start_process "MuJoCo physics grasp" \
-    ros2 launch rebotarm_mujoco mujoco_physics_grasp.launch.py \
+    ros2 launch rebotarm_mujoco mujoco_physics_grasp.launch.py wrist_camera_model:="${WRIST_MODEL}" \
       sim_joint_state_topic:="${MUJOCO_PHYSICS_JOINT_TOPIC}" \
       object_states_topic:="${MUJOCO_OBJECT_STATES_TOPIC}"
 else
-  start_process "MuJoCo STL real2sim" \
-    "${SCRIPT_DIR}/start_real2sim.sh"
+  start_process "MuJoCo real2sim" \
+    "${SCRIPT_DIR}/start_real2sim.sh" wrist_camera_model:="${WRIST_MODEL}"
 fi
 
 start_process "MuJoCo sim task server" \
@@ -207,13 +210,13 @@ start_process "MuJoCo sim task server" \
 
 if [[ "${MUJOCO_GRASP_MODE}" == "physics" ]]; then
   start_process "MuJoCo overhead RGB camera" \
-    ros2 launch rebotarm_mujoco sim_rgb_camera.launch.py \
+    ros2 launch rebotarm_mujoco sim_rgb_camera.launch.py wrist_camera_model:="${WRIST_MODEL}" \
       joint_state_topic:="${MUJOCO_PHYSICS_JOINT_TOPIC}" \
       object_states_topic:="${MUJOCO_OBJECT_STATES_TOPIC}" \
       virtual_grasp_enabled:=false
 else
   start_process "MuJoCo overhead RGB camera" \
-    ros2 launch rebotarm_mujoco sim_rgb_camera.launch.py
+    ros2 launch rebotarm_mujoco sim_rgb_camera.launch.py wrist_camera_model:="${WRIST_MODEL}"
 fi
 
 start_process "MuJoCo color detector" \
@@ -230,6 +233,7 @@ HOST_IP="${HOST_IP:-$(detect_host_ip)}"
 log "web URL (requires './rebotarm start web'): ws://${HOST_IP}:${ROSBRIDGE_PORT}"
 log "MuJoCo grasp mode: ${MUJOCO_GRASP_MODE}"
 log "IK tolerance: ${SIM_IK_TOLERANCE} m, orientation tolerance: ${SIM_IK_ORIENTATION_TOLERANCE}"
+log "Wrist camera: ${WRIST_MODEL} (press C or use the web layer selector to switch)"
 log "RGB camera topic: /rebotarm/mujoco/overhead_rgb/image_raw"
 log "Color detections topic: /rebotarm/vision/color_blocks/detections"
 log "Ctrl+C stops fake driver, MuJoCo, camera, and vision."

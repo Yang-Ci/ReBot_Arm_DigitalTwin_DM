@@ -29,10 +29,12 @@ def generate_launch_description():
         [
             SetEnvironmentVariable("MUJOCO_GL", "egl"),
             DeclareLaunchArgument("arm_namespace", default_value="rebotarm"),
+            DeclareLaunchArgument("wrist_camera_model", default_value="none",
+                                  choices=["none", "d405", "d435i", "gemini2", "uvc32"]),
             DeclareLaunchArgument(
                 "model_path",
                 default_value=PathJoinSubstitution(
-                    [mujoco_share, "models", "rebotarm_b601_colored.xml"]
+                    [FindPackageShare("rebotarm_description"), "DM", "mjcf", "dm_grasp_scene.xml"]
                 ),
             ),
             DeclareLaunchArgument(
@@ -49,7 +51,7 @@ def generate_launch_description():
             DeclareLaunchArgument("camera_name", default_value="overhead_rgb"),
             DeclareLaunchArgument("image_topic", default_value=""),
             DeclareLaunchArgument("camera_info_topic", default_value=""),
-            DeclareLaunchArgument("frame_id", default_value="overhead_rgb_frame"),
+            DeclareLaunchArgument("frame_id", default_value=""),
             DeclareLaunchArgument("width", default_value="320"),
             DeclareLaunchArgument("height", default_value="240"),
             DeclareLaunchArgument("publish_hz", default_value="8.0"),
@@ -63,6 +65,7 @@ def generate_launch_description():
                     {
                         "arm_namespace": arm_namespace,
                         "model_path": model_path,
+                        "wrist_camera_model": LaunchConfiguration("wrist_camera_model"),
                         "joint_map_file": joint_map_file,
                         "joint_state_topic": joint_state_topic,
                         "object_states_topic": object_states_topic,
